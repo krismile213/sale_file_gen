@@ -86,6 +86,8 @@ ODS 原始数据层
 #  ㉗    同目录「副本报告」体检（`...订单报告2.txt` 之类）：     2026-11-11   298~430 / 509~516  audit_duplicate_amazon_reports  是，主报告漏导时静默丢单
 #        按 order-item-id 比主报告，副本独有键本地归属月含本期 → 【严重·副本报告】（只告警不合并）；
 #        全非本期 → ℹ️ 无害。时区换算抽 apply_local_purchase_date() 共用一份口径。
+#        2026-11-20 补：报告「日期跨度」——末单距月末≥5天 → 【严重·报告截断】；首单距月初≥5天 → 【提醒】；
+#        行数<100 不判。堵「只导半个月」保留率 100% 的静默漏导（锚点 `报告截断`）。
 #  附   菲律宾新订单报告「以一敌多」接入（**默认开**）        2026-10-09   707~842 / 1669~1673  USE_PH_NEW_ORDER_REPORT         是，菲整列口径
 #       ★2026-11-02 起默认 True（`PH_NEW_REPORT=0` 可回退）；同时**跳过 KSON 线下报告**（1795~1812）避免手工单双计
 #  附   Shopee 跨境**台湾站**并入「虾皮境内」（含取消单剔除）  2026-11-02   433~443 / 1254/1273/1826  台湾 / other_shopee_cross_site / se_asia_sites   是，东南亚少 6 件
@@ -411,8 +413,18 @@ def audit_duplicate_amazon_reports(dir_path:str, main_path:str, order_df:pd.Data
             print(f"⚠️【副本报告体检】{cand} 读取失败，跳过：{type(e).__name__}: {e}")
             continue
 
+        # 2026-11-20：顺带报「副本自己的时间跨度」——报告2 那种只导了月初 3 天的文件，
+        #   一眼就能看出它不是整月导出，不必等判重结论。
+        _cd = cdf["purchase-date-local"]
+        _cdays = pd.Timestamp(int(belonging_date[:4]), int(belonging_date[4:6]), 1).days_in_month
+        _cspan = int((_cd.max() - _cd.min()).days) + 1
+        _span_note = (f"；副本本身下单时间 {_cd.min():%Y-%m-%d %H:%M} ~ {_cd.max():%Y-%m-%d %H:%M}，"
+                      f"覆盖 {_cspan} 天 / 当月 {_cdays} 天"
+                      + ("（不是整月导出）" if _cspan < _cdays - 3 else ""))
+
         if len(only) == 0:
-            print(f"ℹ️【副本报告体检】{cand}：{cdf['_key'].nunique()} 个键全部已在主报告里 ⇒ 纯重复导出，无影响")
+            print(f"ℹ️【副本报告体检】{cand}：{cdf['_key'].nunique()} 个键全部已在主报告里 ⇒ 纯重复导出，无影响"
+                  + _span_note)
             continue
 
         only_month = only["purchase-date-local"].dt.strftime("%Y%m")
@@ -433,13 +445,15 @@ def audit_duplicate_amazon_reports(dir_path:str, main_path:str, order_df:pd.Data
         if cur_rows > 0:
             msg = (f"【严重·副本报告】{cand}：主报告里没有 {len(only)} 行 / {int(round(qty.sum()))} 件，"
                    f"其中 **{cur_rows} 行 / {cur_qty} 件本地归属 {belonging_date}**（月份分布 {dist_txt}）"
-                   f" —— 主报告可能漏了这批本期单，请核对；脚本不会自动并，避免双计")
+                   f" —— 主报告可能漏了这批本期单，请核对；脚本不会自动并，避免双计"
+                   + _span_note)
             print(msg)
             AMZ_DUP_REPORT_WARNINGS.append(msg)
             out.append(msg)
         else:
             print(f"ℹ️【副本报告体检】{cand}：主报告里没有 {len(only)} 行 / {other_qty} 件，"
-                  f"本地归属月全非 {belonging_date}（分布 {dist_txt}）⇒ 上月尾单被重复导出，不影响本期")
+                  f"本地归属月全非 {belonging_date}（分布 {dist_txt}）⇒ 上月尾单被重复导出，不影响本期"
+                  + _span_note)
         if conflict:
             print(f"    ℹ️ 另有 {conflict} 个键状态与主报告不同（本脚本只读主报告的状态）")
     return out
@@ -570,6 +584,30 @@ def get_belonging_amazon_order_df(entity:str, sale_group:str, belonging_date:str
             AMZ_SANITY_WARNINGS.append(_msg)
             if not _allow_low and (_keep_ratio < 0.30 or _bel_share < 0.10):
                 raise Exception(_msg + f"（如确认无误，可设 MSF_ALLOW_LOW_COVER=1 放行）")
+
+    # ===== 2026-11-20 新增：报告「日期跨度」体检（防「只导了半个月」）=====
+    # 缺口：上面两道判据只看「保留率」和「归属月占比」——若报告只导了 10-01~10-15，
+    #   保留率 100%、归属月占比 100%，两道全过，但后半个月的单整批消失、数字只少不响。
+    # 判据（用**本地**日期，容忍报告天然的首尾空档）：
+    #   · 尾部缺口 ≥ 5 天 → 【严重·报告截断】（正常月度报告最晚一单必然贴月末，差 5 天只可能是没导全）
+    #   · 头部缺口 ≥ 5 天 → 【提醒·报告截断】（月初可能真没单，尤其小渠道；不拦跑批）
+    #   · 行数 < 100 的组不判（小站点天然有空档，噪声大于信号）
+    if len(order_df) >= 100:
+        _d = order_df["purchase-date-local"]
+        _first, _last = _d.min(), _d.max()
+        _head_gap = int((_first.normalize() - _bel_start).days)
+        _tail_gap = int((_bel_end_excl - pd.Timedelta(days=1) - _last.normalize()).days)
+        _span = int((_last.normalize() - _first.normalize()).days) + 1
+        _days = _bel_start.days_in_month
+        if _tail_gap >= 5:
+            _msg = (f"【严重·报告截断】{entity}/{sale_group}：本地下单时间只到 {_last:%Y-%m-%d %H:%M}，"
+                    f"距月末还剩 {_tail_gap} 天（覆盖 {_span}/{_days} 天）—— 这份报告很可能没导到 "
+                    f"{belonging_date} 月末，请核对 {file_name} 的导出截止日期")
+            print(_msg)
+            AMZ_SANITY_WARNINGS.append(_msg)
+        if _head_gap >= 5:
+            print(f"【提醒·报告截断】{entity}/{sale_group}：本地最早一单在 {_first:%Y-%m-%d %H:%M}，"
+                  f"月初空 {_head_gap} 天（覆盖 {_span}/{_days} 天）—— 小渠道属正常，否则请核对导出起始日期")
     order_df.sort_values(by=["purchase-date-local"],ascending=[True]).to_csv(os.path.join(tmp_dir,"order_df.csv"))
     return order_df
 
