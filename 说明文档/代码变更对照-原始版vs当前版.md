@@ -671,3 +671,33 @@ def _expect_total(script_name):        # 新增
 ### 4) 新增两个独立工具（不改主流程、只读）
 - `trunk/工具-跨境订单状态核对.py`：订单号级 + 状态分桶 + 与成品/月销三方对撞，退出码 0/1/2。
 - `trunk/工具-期别汇总打包.py`：按期的 data+result 打包 + 数据速览 + MD5 清单，幂等。
+
+---
+
+## 2026-11-11 增补（`month_sale_file.py`：副本报告体检 + 时区逻辑抽函数）
+
+### 1) 新增 `apply_local_purchase_date(order_df, sale_group, verbose=True)`
+
+原来内联在 `get_belonging_amazon_order_df()` 里的那段「按站点/仓库组/订单组取本地时区 →
+`purchase-date-local`」被**整段搬到公共函数**，主函数改为一行调用，逻辑逐字保留。
+
+- 为什么要搬：新增的副本报告体检（下条）也要算「本地归属月」，抄一遍就等于两处口径，早晚跑偏。
+- 行为零变化已验证：新旧逻辑对同一份报告的 `purchase-date-local` **逐行 0 差异**
+  （欧洲 30,418 行 / 英国 30,385 行）。
+- 唯一顺带清理：去掉 `inv_group = ""` 这个进循环就被覆盖的初值。
+
+### 2) 新增 `audit_duplicate_amazon_reports(dir_path, main_path, order_df, entity, sale_group, belonging_date)`
+
+在 `get_belonging_amazon_order_df()` 里、**本地月份过滤之前**调用（判重必须用主报告全量键）。
+
+- 扫描同目录 `startswith(主报告名) + 同扩展名` 的文件（`...订单报告2.txt` 等），按 `order-item-id`（去空格后匹配列名）判重；
+- 副本先过与主报告相同的前置口径（Cancelled / 站点空 / `Amazon.Found.` / `amzn.gr.`）；
+- 副本独有键按本地时区归月：全非本期 → `ℹ️`；含本期 → `【严重·副本报告】`，写入 `AMZ_DUP_REPORT_WARNINGS`；
+- **只告警、不合并**（主报告已出数，concat 会双计）；任何异常降级为提示，不中断跑批。
+
+### 3) 新增 `AMZ_DUP_REPORT_WARNINGS` + `__main__` 末尾汇总段
+
+与 `AMZ_SANITY_WARNINGS` 同一写法，跑完在末尾统一打红字，避免埋在几千行日志里。
+
+**验收**：真实 20261107 欧盟 / 英国副本判为「上月尾单重复导出」（977 / 987 行全落 202609，0 告警）；
+构造缺 5 行本期单的场景正确打出【严重】；端到端 31,037 件、按仓库切分 24,543 / 6,494 与定案 0 差。

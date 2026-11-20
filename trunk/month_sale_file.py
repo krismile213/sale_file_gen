@@ -83,6 +83,9 @@ ODS 原始数据层
 #  ㉕    一键跑全链（5 步 + 23 项断言 + 定案数字落盘）        2026-11-10   —                 工具-一键跑全链.py               是，跑批入口（漏步=错数）
 #  ㉖    源数据层补充订单 + 非亚马逊渠道报告区间体检           2026-11-10   380~470           merge_supplement_orders /        是，跨月单丢失 / 导错月份静默
 #        （详见 audit_channel_spans + <快照>/东南亚/补充订单/README-补充订单.md；替代 apply_yfdz_*.py）      audit_channel_spans
+#  ㉗    同目录「副本报告」体检（`...订单报告2.txt` 之类）：     2026-11-11   298~430 / 509~516  audit_duplicate_amazon_reports  是，主报告漏导时静默丢单
+#        按 order-item-id 比主报告，副本独有键本地归属月含本期 → 【严重·副本报告】（只告警不合并）；
+#        全非本期 → ℹ️ 无害。时区换算抽 apply_local_purchase_date() 共用一份口径。
 #  附   菲律宾新订单报告「以一敌多」接入（**默认开**）        2026-10-09   707~842 / 1669~1673  USE_PH_NEW_ORDER_REPORT         是，菲整列口径
 #       ★2026-11-02 起默认 True（`PH_NEW_REPORT=0` 可回退）；同时**跳过 KSON 线下报告**（1795~1812）避免手工单双计
 #  附   Shopee 跨境**台湾站**并入「虾皮境内」（含取消单剔除）  2026-11-02   433~443 / 1254/1273/1826  台湾 / other_shopee_cross_site / se_asia_sites   是，东南亚少 6 件
@@ -291,6 +294,156 @@ AMZ_SANITY_WARNINGS = []
 # 2026-11-10：**非亚马逊**渠道（Shopee/Lazada/Tiktok/京东/eMAG/TEMU/美客多/线下）报告区间体检
 REPORT_SANITY_WARNINGS = []
 
+# 2026-11-11：亚马逊「同目录重复导出报告」体检（`...订单报告2.txt` 之类）——见 audit_duplicate_amazon_reports
+AMZ_DUP_REPORT_WARNINGS = []
+
+
+def apply_local_purchase_date(order_df:pd.DataFrame, sale_group:str, verbose:bool=True)->pd.DataFrame:
+    """按站点（或仓库组、订单组）的本地时区，把 UTC 的 purchase-date 转成 purchase-date-local。
+
+    时区取值优先级：站点直配 > 所属仓库组 > 订单组（见 amazon_order_tz）。
+    ⚠️ 转完必须 .tz_localize(None)：pandas 一列不能混多个时区，否则会时区污染最终只剩一个时区。
+    月销表与「副本报告体检」共用这一份逻辑，避免两处时区口径跑偏。
+    """
+    site_list = order_df["站点"].drop_duplicates().tolist()
+    if verbose:
+        print(site_list)
+    for site in site_list:
+        order_tz = None
+        tz_condition = order_df["站点"] == site
+        inv_group = amazon_country_inv_map[site]
+        if site in amazon_order_tz:
+            order_tz = amazon_order_tz[site]
+        elif inv_group in amazon_order_tz:
+            order_tz = amazon_order_tz[inv_group]
+            tz_condition = order_df["仓库"] == inv_group
+        elif sale_group in amazon_order_tz:
+            order_tz = amazon_order_tz[sale_group]
+            tz_condition = order_df["订单组"] == sale_group
+        else:
+            raise Exception(f"不支持时区的站点{site}和仓库组{inv_group}")
+
+        # 将无时区时间赋予特定时区属性
+        dt_tz = datetime.datetime.now().replace(tzinfo=ZoneInfo(order_tz))
+        # 获取相对 UTC 的偏移量 (utcoffset)
+        offset = dt_tz.utcoffset()
+        if verbose:
+            print(f"站点{site}和仓库组{inv_group}")
+            print(f"{order_tz:<18} : UTC {offset}")
+        order_df.loc[tz_condition, "purchase-date-local"] = order_df[tz_condition]["purchase-date"].dt.tz_convert(order_tz).dt.tz_localize(None)
+    return order_df
+
+
+def _amazon_item_key_col(df:pd.DataFrame):
+    """亚马逊报告的主键列叫 `order-item-id `（尾带空格），这里按去空格后的名字找，别写死。"""
+    for c in df.columns:
+        if str(c).strip() == "order-item-id":
+            return c
+    return None
+
+
+def audit_duplicate_amazon_reports(dir_path:str, main_path:str, order_df:pd.DataFrame,
+                                   entity:str, sale_group:str, belonging_date:str)->list:
+    """体检同目录里的「重复导出报告」：`<主报告名>2.txt` / `<主报告名> (1).txt` 等。
+
+    为什么要做：20261107 快照里 亚马逊欧盟 / 英国站点各多出一份 `...订单报告2.txt`——
+    实为同一份导出被点了第二次、日期范围只选了 09-29~10-01。脚本按**固定文件名**只读主报告，
+    副本被静默忽略（当时实测副本独有的 1,019 键 100% 是上月单，无害），但下次不一定还无害。
+    判据（只读形状，不改任何数字）：
+      · 副本独有键（主报告没有的 order-item-id）本地归属月 ≠ 本期 → ℹ️ 提示，判定为无害；
+      · 副本独有键本地归属月 == 本期               → 【严重】告警（主报告可能漏了这批单）。
+    为什么不自动并进去：主报告已经出过数，盲目 concat 会双计；这里只负责把话说出来，由人决定。
+    失败一律降级成提示，不中断跑批。
+    """
+    out = []
+    if not os.path.isdir(dir_path) or order_df is None or len(order_df) == 0:
+        return out
+    main_base = os.path.basename(main_path)
+    main_stem, main_ext = os.path.splitext(main_base)
+    if not main_ext:
+        return out
+    cands = sorted(f for f in os.listdir(dir_path)
+                   if f != main_base and f.startswith(main_stem) and f.lower().endswith(main_ext.lower())
+                   and os.path.isfile(os.path.join(dir_path, f)))
+    if not cands:
+        return out
+
+    key_col = _amazon_item_key_col(order_df)
+    if key_col is None:
+        print(f"ℹ️【副本报告体检】{main_base} 找不到 order-item-id 列，跳过")
+        return out
+    main_keys = set(order_df[key_col].dropna().astype(str).str.strip())
+    main_status = {}
+    if "order-status" in order_df.columns:
+        main_status = dict(zip(order_df[key_col].dropna().astype(str).str.strip(), order_df["order-status"].astype(str)))
+
+    for cand in cands:
+        cand_path = os.path.join(dir_path, cand)
+        try:
+            enc = file_chardetect.detect_encoding(cand_path)[0]
+            cdf = pd.read_csv(cand_path, sep="\t", parse_dates=["purchase-date"], encoding=enc)
+            ckey = _amazon_item_key_col(cdf)
+            if ckey is None:
+                print(f"ℹ️【副本报告体检】{cand} 无 order-item-id 列，跳过")
+                continue
+            cdf["实体"] = entity
+            cdf["订单组"] = sale_group
+            cdf["平台"] = "亚马逊"
+            cdf["站点"] = cdf["sales-channel"].map(channel_country_map)
+            cdf["仓库"] = cdf["站点"].map(amazon_country_inv_map)
+            # 与主报告同一套前置口径（Cancelled / 非本站点 / 内部用途 SKU 都不进月销），
+            # 否则副本里的取消单会被误判成「主报告没有的本期单」。
+            if "order-status" in cdf.columns:
+                cdf = cdf[cdf["order-status"] != "Cancelled"]
+            cdf = cdf[cdf["站点"].notna()]
+            if "sku" in cdf.columns:
+                cdf = cdf[~cdf["sku"].astype(str).str.startswith("Amazon.Found.")]
+                cdf = cdf[~cdf["sku"].astype(str).str.startswith("amzn.gr.")]
+            cdf = cdf.copy()
+            if len(cdf) == 0:
+                print(f"ℹ️【副本报告体检】{cand} 无可用站点行，跳过")
+                continue
+            cdf = apply_local_purchase_date(cdf, sale_group, verbose=False)
+            cdf = cdf[cdf[ckey].notna()].copy()
+            cdf["_key"] = cdf[ckey].astype(str).str.strip()
+            only = cdf[~cdf["_key"].isin(main_keys)]
+        except Exception as e:
+            print(f"⚠️【副本报告体检】{cand} 读取失败，跳过：{type(e).__name__}: {e}")
+            continue
+
+        if len(only) == 0:
+            print(f"ℹ️【副本报告体检】{cand}：{cdf['_key'].nunique()} 个键全部已在主报告里 ⇒ 纯重复导出，无影响")
+            continue
+
+        only_month = only["purchase-date-local"].dt.strftime("%Y%m")
+        dist = only_month.value_counts().to_dict()
+        if "quantity" in only.columns:
+            qty = pd.to_numeric(only["quantity"], errors="coerce").fillna(0)
+        else:
+            qty = pd.Series(0, index=only.index)
+        cur_rows = int((only_month == belonging_date).sum())
+        cur_qty = int(round(qty[only_month == belonging_date].sum())) if cur_rows else 0
+        other_qty = int(round(qty[only_month != belonging_date].sum()))
+        dist_txt = ", ".join(f"{k}:{v}" for k, v in sorted(dist.items()))
+        conflict = 0
+        if main_status and "order-status" in cdf.columns:
+            cmap = dict(zip(cdf["_key"], cdf["order-status"].astype(str)))
+            conflict = sum(1 for k, v in cmap.items() if k in main_status and main_status[k] != v)
+
+        if cur_rows > 0:
+            msg = (f"【严重·副本报告】{cand}：主报告里没有 {len(only)} 行 / {int(round(qty.sum()))} 件，"
+                   f"其中 **{cur_rows} 行 / {cur_qty} 件本地归属 {belonging_date}**（月份分布 {dist_txt}）"
+                   f" —— 主报告可能漏了这批本期单，请核对；脚本不会自动并，避免双计")
+            print(msg)
+            AMZ_DUP_REPORT_WARNINGS.append(msg)
+            out.append(msg)
+        else:
+            print(f"ℹ️【副本报告体检】{cand}：主报告里没有 {len(only)} 行 / {other_qty} 件，"
+                  f"本地归属月全非 {belonging_date}（分布 {dist_txt}）⇒ 上月尾单被重复导出，不影响本期")
+        if conflict:
+            print(f"    ℹ️ 另有 {conflict} 个键状态与主报告不同（本脚本只读主报告的状态）")
+    return out
+
 
 def audit_channel_spans(order_df:pd.DataFrame, tag:str, belonging_date:str,
                         min_rows:int=30)->list:
@@ -370,33 +523,13 @@ def get_belonging_amazon_order_df(entity:str, sale_group:str, belonging_date:str
     # order_df = order_df[order_df["日期"] != pd.to_datetime(snapshot_date, format="%Y%m%d", utc=True)]#utc时间和普通时间戳不能比较，必须转换相同
     order_df = order_df.copy().reset_index()
 
-    site_list = order_df["站点"].drop_duplicates().tolist()
-    print(site_list)
-    inv_group = ""
-    for site in site_list:
-        order_tz = None
-        tz_condition = order_df["站点"] == site
-        inv_group = amazon_country_inv_map[site]
-        if site in amazon_order_tz:
-            order_tz = amazon_order_tz[site]
-        elif inv_group in amazon_order_tz:
-            order_tz = amazon_order_tz[inv_group]
-            tz_condition = order_df["仓库"] == inv_group
-        elif sale_group in amazon_order_tz:
-            order_tz = amazon_order_tz[sale_group]
-            tz_condition = order_df["订单组"] == sale_group
-        else:
-            raise Exception(f"不支持时区的站点{site}和仓库组{inv_group}")
-
-        # 将无时区时间赋予特定时区属性
-        dt_tz = datetime.datetime.now().replace(tzinfo=ZoneInfo(order_tz))
-        # 获取相对 UTC 的偏移量 (utcoffset)
-        offset = dt_tz.utcoffset()
-        print(f"站点{site}和仓库组{inv_group}")
-        print(f"{order_tz:<18} : UTC {offset}")
-        order_df.loc[tz_condition, "purchase-date-local"] = order_df[tz_condition]["purchase-date"].dt.tz_convert(order_tz).dt.tz_localize(None)#最终把时区抹掉，因为pandas不支持一列有多个时区，会产生时区污染最终只有一个时区
-        
+    order_df = apply_local_purchase_date(order_df, sale_group)
     order_df["日期"] = order_df["purchase-date-local"].dt.normalize()
+
+    # ===== 2026-11-11 新增：同目录「副本报告」体检（防静默忽略）=====
+    # 必须在本地月份过滤**之前**跑：判重要用主报告的全量键，否则被过滤掉的键会被误判成「副本独有」。
+    audit_duplicate_amazon_reports(dir_path, file_path, order_df, entity, sale_group, belonging_date)
+
     # ===== 任务㉑：本地月份过滤（2026-11-03）=====
     # 月度订单报告按 last-updated 导出，报告里混着「上个月末尾单」（本地下单月=上月）：
     #   202610 实测 欧盟24+英国9 件本地9/30深夜单曾混入「10月」列（50788→修复后 50755）；
@@ -2446,7 +2579,13 @@ if __name__ == "__main__":
         for _w in AMZ_SANITY_WARNINGS:
             print("   " + _w)
         print("=" * 70)
-    if REPORT_SANITY_WARNINGS:
+    # 2026-11-11：同目录副本报告（`...订单报告2.txt`）里出现本期独有的单 —— 多半是主报告漏导
+    if AMZ_DUP_REPORT_WARNINGS:
+        print("\n" + "=" * 70)
+        print(f"🚨 亚马逊副本报告里有主报告缺失的【本期】订单，共 {len(AMZ_DUP_REPORT_WARNINGS)} 份：")
+        for _w in AMZ_DUP_REPORT_WARNINGS:
+            print("   " + _w)
+        print("=" * 70)
         _sev = [w for w in REPORT_SANITY_WARNINGS if w.startswith("【严重")]
         print("\n" + "=" * 70)
         print(f"{'🚨' if _sev else '⚠️'} 非亚马逊渠道报告区间体检：{len(REPORT_SANITY_WARNINGS)} 条"
