@@ -715,3 +715,26 @@ def _expect_total(script_name):        # 新增
 实测日本组截到 10-01~10-15，洗出 2,432 件（正常 5,450），两道判据全过、0 告警。
 
 `audit_duplicate_amazon_reports()` 同步在每条结论后附「副本本身覆盖 X 天 / 当月 Y 天（不是整月导出）」。
+
+### 5) 2026-11-23 增补：菲律宾新订单报告「双状态字段」交叉校验
+
+`get_belonging_ph_new_order_df()` 内，紧跟 `order_df = raw[raw["订单状态"].isin(["已交运","已发货"])]`
+之后新增一段（锚点 `双状态字段交叉校验`）：
+
+- 取 `平台状态` 列，`str.strip()` 后判是否命中 `PH_PLATFORM_CANCEL_STATUS`
+  （`CANCELLED` / `CANCELED` / `canceled` / `cancelled` / `cancel`，覆盖 Shopee 大写与 Lazada 小写两种写法）；
+- 命中 ⇒ `【严重·菲新报告状态矛盾】N 行 / M 件`，写入 `PH_STATUS_CONFLICTS`；
+  与其它告警一样在 `__main__` 末尾红字汇总；
+- `PH_DROP_PLATFORM_CANCELLED`（默认 `False`）为 `True` 时才真正剔除，并额外打印
+  「本产物数字已变，非标准口径」——保证回滚只要改一个常量。
+
+**为什么用「平台状态已取消」当判据、而不把 `IN_TRANSIT`/`packed` 也算进来**：
+后者代表导出时平台侧仍在流转（在途、已打包、待发货），是**事后退货/取消**；
+按快照出数的口径天然看不到未来的状态变化，把它算作「漏剔」会误伤正常在途订单。
+只有「同一条记录里平台已取消、WMS 还写已交运」才是真矛盾。
+
+**顺带修正**：`__main__` 收尾处 `REPORT_SANITY_WARNINGS` 汇总块原本缩进在
+`if AMZ_DUP_REPORT_WARNINGS:` 分支内，副本告警为空时整个非亚马逊区间体检汇总都不输出；
+已提到同级，三块告警各自独立判断。
+
+**验收**：默认口径 3,445 件与定案一致、告警 34 件；开关置 True 后 3,411 件、差 34。

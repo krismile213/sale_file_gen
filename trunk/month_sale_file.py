@@ -90,6 +90,9 @@ ODS 原始数据层
 #        行数<100 不判。堵「只导半个月」保留率 100% 的静默漏导（锚点 `报告截断`）。
 #  附   菲律宾新订单报告「以一敌多」接入（**默认开**）        2026-10-09   707~842 / 1669~1673  USE_PH_NEW_ORDER_REPORT         是，菲整列口径
 #       ★2026-11-02 起默认 True（`PH_NEW_REPORT=0` 可回退）；同时**跳过 KSON 线下报告**（1795~1812）避免手工单双计
+#  附   菲新报告「订单状态 vs 平台状态」矛盾校验             2026-11-23   1045~1054 / 1109~1131  PH_DROP_PLATFORM_CANCELLED     否，默认只告警
+#       `订单状态`=WMS 侧（已交运/已发货/取消）、`平台状态`=平台侧原始。实测 34 件平台已 CANCELLED 但
+#       WMS 仍写已交运 → 现口径算进销量。默认只打【严重·菲新报告状态矛盾】不改数；置 True 才剔除。
 #  附   Shopee 跨境**台湾站**并入「虾皮境内」（含取消单剔除）  2026-11-02   433~443 / 1254/1273/1826  台湾 / other_shopee_cross_site / se_asia_sites   是，东南亚少 6 件
 #  附   亚马逊「欧洲」站改名「欧盟」导出的文件名别名         2026-10-30   230~267           resolve_report_path             是，找不到报表
 #
@@ -1042,6 +1045,17 @@ PH_API_ORDER_TYPES = {"Api订单", "API订单", "api订单"}       # 已知平�
 # 未知标签的处理：按「非 Api 即手工单」计入线下渠道，并在跑批日志打印警告（⚠️），
 # 便于当月人工确认；若某标签不应计入，把它加进 PH_API_ORDER_TYPES 或改为显式排除。
 
+# ===== 2026-11-23 新增：新订单报告「双状态字段」矛盾的交叉校验 =====
+# 背景：这份报告的「订单状态」是 **WMS/出库侧**状态（只有 已交运 / 已发货 / 取消 三态），
+# 而「平台状态」是**平台侧**原始状态（Shopee=CANCELLED、Lazada=canceled、TikTok=CANCELLED…）。
+# 两者会互相矛盾：202610 实测 33 行 / 34 件，平台早已 CANCELLED，WMS 侧仍写「已交运/已发货」
+#   （Shopee 27 件全部如此；同一批单在旧的 Shopee 渠道报告里 100% 是 Cancelled）。
+# 现行口径只看「订单状态」⇒ 这 34 件被计入销量。是否剔除属**业务口径**，故默认只告警不改数；
+#   确认为「平台已取消就不计」后，把 PH_DROP_PLATFORM_CANCELLED 置 True 即自动剔除（可回滚）。
+PH_PLATFORM_CANCEL_STATUS = {"CANCELLED", "CANCELED", "canceled", "cancelled", "cancel"}
+PH_DROP_PLATFORM_CANCELLED = False   # True = 剔除「平台状态已取消」的 contradicted 行（会改数字！）
+PH_STATUS_CONFLICTS = []             # 供末尾汇总
+
 def get_belonging_ph_new_order_df(entity:str, sale_group:str, belonging_date:str, snapshot_date:str,
                                   start_date:str=None)-> pd.DataFrame:
     '''
@@ -1094,6 +1108,29 @@ def get_belonging_ph_new_order_df(entity:str, sale_group:str, belonging_date:str
 
     # 计销量口径：已交运 + 已发货（取消不计）
     order_df = raw[raw["订单状态"].isin(["已交运","已发货"])].copy()
+
+    # ===== 2026-11-23：双状态字段交叉校验（见 PH_PLATFORM_CANCEL_STATUS 上方注释）=====
+    # 判据：订单状态已判「算」，但平台状态显示已取消 ⇒ 同一条记录自相矛盾，需人工裁量。
+    # 「平台状态仍在流转」（IN_TRANSIT/ready_to_ship/packed/shipped…）不算矛盾——那是事后才取消，
+    # 导出时点看不出来，任何按快照出数的口径都无法预知，故不在此列也不告警。
+    if "平台状态" in order_df.columns:
+        _ps = order_df["平台状态"].astype(str).str.strip()
+        _conflict = _ps.isin(PH_PLATFORM_CANCEL_STATUS)
+        _n_cf = int(_conflict.sum())
+        if _n_cf:
+            _cf = order_df[_conflict]
+            _cf_qty = pd.to_numeric(_cf["数量"], errors="coerce").fillna(0).sum()
+            _by_plat = _cf["平台类型"].astype(str).str.strip().value_counts().to_dict()
+            _msg = (f"【严重·菲新报告状态矛盾】{_n_cf} 行 / {int(_cf_qty)} 件：订单状态=已交运/已发货"
+                    f" 但 平台状态已取消（{_ps[_conflict].value_counts().to_dict()}，按平台 {_by_plat}）"
+                    f" —— 这些单平台侧已取消，现口径仍计入销量；请人工裁量"
+                    f"（确认不计则置 PH_DROP_PLATFORM_CANCELLED=True 重跑）")
+            print("    " + _msg)
+            PH_STATUS_CONFLICTS.append(_msg)
+            if PH_DROP_PLATFORM_CANCELLED:
+                order_df = order_df[~_conflict].copy()
+                print(f"    ⚠️ 【菲律宾·新订单报告】PH_DROP_PLATFORM_CANCELLED=True → 已剔除上述 "
+                      f"{_n_cf} 行 / {int(_cf_qty)} 件（**本产物数字已变，非标准口径**）")
     # ⚠️ 新报告同时有「订单号」（内部号 R66128…，不可 join）与「交易号」（平台单号，可 join）。
     #    下游统一用「订单号」，故先把内部号让位为「内部订单号」，再把「交易号」提到「订单号」。
     order_df = order_df.rename(columns={"订单号":"内部订单号","交易号":"订单号","创建时间":"下单时间","Sku":"sku"})
@@ -2624,11 +2661,21 @@ if __name__ == "__main__":
         for _w in AMZ_DUP_REPORT_WARNINGS:
             print("   " + _w)
         print("=" * 70)
+    # ⚠️ 2026-11-23 修正缩进：这三块本来被误包在 AMZ_DUP_REPORT_WARNINGS 分支里，
+    #    副本告警为空时「非亚马逊区间体检」和「菲新报告状态矛盾」就永远不汇总（静默）。
+    if REPORT_SANITY_WARNINGS:
         _sev = [w for w in REPORT_SANITY_WARNINGS if w.startswith("【严重")]
         print("\n" + "=" * 70)
         print(f"{'🚨' if _sev else '⚠️'} 非亚马逊渠道报告区间体检：{len(REPORT_SANITY_WARNINGS)} 条"
               f"（其中严重 {len(_sev)} 条）")
         for _w in REPORT_SANITY_WARNINGS:
+            print("   " + _w)
+        print("=" * 70)
+    # 2026-11-23：菲律宾新订单报告「订单状态 vs 平台状态」矛盾（平台已取消但 WMS 仍写已交运）
+    if PH_STATUS_CONFLICTS:
+        print("\n" + "=" * 70)
+        print(f"🚨 菲律宾新订单报告状态矛盾，共 {len(PH_STATUS_CONFLICTS)} 项，本期数字可能偏大：")
+        for _w in PH_STATUS_CONFLICTS:
             print("   " + _w)
         print("=" * 70)
     if SUPPLEMENT_LOG:
