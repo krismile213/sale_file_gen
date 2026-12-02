@@ -425,6 +425,9 @@ def main():
         problems.append(f"东南亚销量表正被打开，先关掉：{P['sea_out']}")
     plan = [f"{i}. {STEPS[i][0]}" for i in sorted(STEPS)
             if i >= args.from_step and not (i == 1 and args.skip_merge)]
+    if args.from_step <= 5:   # 5.5/5.6 嵌在步骤 5 之后，实际会执行，计划里也列出
+        plan += ["3.5. 国别次表补汇总/明细 sheet", "5.5. 各国细表补 data 明细",
+                 "5.6. 三大区成品表销售评级回填"]
     if args.verify_only:
         plan = ["（--verify-only：只跑第 6 步验收）"]
     print("   计划：" + " → ".join(plan))
@@ -455,6 +458,41 @@ def main():
         if not ok:
             print(f"\n❌ 第 {i} 步（{name}）失败，后续步骤已中止。日志：{log_path}")
             return 2
+
+        # ★ 2026-11-23：`southeast_asia_sale_file.py` 用 out.to_excel() 写国别次表，只会生成
+        #   单张 Sheet1；而 9 月发出去的交付版是 3 张（SKU明细 + 12个月汇总 + 订单明细）。
+        #   不补的话每次重跑都会把交付件打回单 sheet。这里紧跟第 3 步补回后两张：
+        #   幂等、只加 sheet 不动任何数字，并当场校验「明细件数 == Sheet1 合计列」。
+        if i == 3:
+            _sep("3.5/5 国别次表补「12 个月汇总 + 订单明细」sheet")
+            log2 = os.path.join(LOG_DIR, f"runall_{period}_{snapshot}_{stamp}_3b_detail_sheet.log")
+            ok2, secs2 = run_script("工具-次表补汇总与明细sheet.py", period, snapshot, log2,
+                                    extra_args=[period])
+            print(f"   {'✅ 完成' if ok2 else '❌ 失败'}  用时 {secs2:.0f}s")
+            if not ok2:
+                print(f"⚠️ 次表补 sheet 未成功（不影响月销数字，但交付件会缺明细页）。日志：{log2}")
+        # ★ 2026-11-24：全部区域脚本跑完后，给**所有 16 国细表**补 data sheet（逐单可追溯订单状态）。
+        #   数据源 = 月销脚本落盘的 all_order_detail_df.csv（全渠道聚合前逐笔明细）。
+        #   放在第 5 步（最后一个区域脚本）之后，确保四张脚本产物都在。只加 sheet、不动销量数字。
+        if i == 5:
+            _sep("5.5/5 各国细表补 data 明细 sheet（东南亚/欧洲/北美 16 国）")
+            logd = os.path.join(LOG_DIR, f"runall_{period}_{snapshot}_{stamp}_5b_data_detail.log")
+            okd, secsd = run_script("工具-各国细表补data明细.py", period, snapshot, logd,
+                                    extra_args=[period])
+            print(f"   {'✅ 完成' if okd else '❌ 失败'}  用时 {secsd:.0f}s")
+            if not okd:
+                print(f"⚠️ 各国细表 data 明细未成功（不影响月销数字，但细表缺订单状态可追溯页）。日志：{logd}")
+            # ★ 2026-11-30：三大区成品表 Total 第 5 列「N月销量得分」此前是模板硬拷贝，
+            #   脚本只翻译表头、从不刷值 ⇒ 长期停在旧月（7月）。这里在全部区域脚本产出后，
+            #   按商品资料当月得分（归属月-1）原地回填 E 列 + 刷表头月份（XML 手术，
+            #   保留 docProps/custom.xml + externalLinks）。幂等，可重复跑。
+            _sep("5.6/5 三大区成品表销售评级回填（E列得分 + 表头月份）")
+            logr = os.path.join(LOG_DIR, f"runall_{period}_{snapshot}_{stamp}_5c_rating.log")
+            okr, secsr = run_script("工具-刷新成品销售评级.py", period, snapshot, logr,
+                                    extra_args=[period, "--apply"])
+            print(f"   {'✅ 完成' if okr else '❌ 失败'}  用时 {secsr:.0f}s")
+            if not okr:
+                print(f"⚠️ 成品评级回填未成功（不影响销量数字，但 Total 表评级仍停旧月）。日志：{logr}")
 
     # ---------------- 验收 ----------------
     _sep("6/6 交叉验收（恒等链 / 分组对撞 / 明细件数）")

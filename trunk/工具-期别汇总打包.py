@@ -239,13 +239,22 @@ def write_readme_if_absent(dst, period, snapshot):
 
 def write_manifest(dst):
     rows = []
+    skipped_lock = 0
     for root, _, fs in os.walk(dst):
         for f in fs:
+            # ★ 2026-11-23：collect() 早就跳过 `~$*` 锁文件，但清单阶段没有 → 一旦包里残留
+            #   锁文件（被 WPS/Excel 打开时产生），md5_of 会 PermissionError 让整个打包崩掉。
+            #   这里补齐同一过滤，保证清单与实收口径一致。
+            if f.startswith("~$"):
+                skipped_lock += 1
+                continue
             p = os.path.join(root, f)
             rel = os.path.relpath(p, dst).replace("\\", "/")
             if rel == "文件清单.csv":
                 continue
             rows.append((rel, os.path.getsize(p), md5_of(p)))
+    if skipped_lock:
+        print(f"  ⚠️ 清单跳过 {skipped_lock} 个 Office 锁文件（~$*，建议手工删除）")
     rows.sort()
     with io.open(os.path.join(dst, "文件清单.csv"), "w", encoding="utf-8-sig", newline="") as fh:
         fh.write("相对路径,字节,MD5\n")

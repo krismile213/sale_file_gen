@@ -20,13 +20,22 @@
     --force-archive       归档时机器版无条件覆盖，不留存被手工改过的归档件
                           （默认：手工改过的归档件先另存「-手工版-HHMMSS」再覆盖）
 
-缺货表 / 断货明细（随日销表周期输出）：
+缺货台账 / 缺货表 / 断货明细（随日销表周期输出）：
+    --no-oos              不维护缺货台账（断货起止表）
     --no-shortage         不生成缺货情况表
     --no-stockout         不生成断货明细（详细版）
     --keep-unsold         缺货表不拆「未起量」，仍全量计入三级（回到 2026-10-29 前的口径）
+    --stock-dos           缺货表可售天数只看现货（日销表 AF）；默认含在途G（AG，2026-11-26 起）
+    --legacy-dos          缺货表一级判定回退到「可售÷近30天日均」（2026-10-29 前口径）
     跑批成功后默认依次自动生成：
+      `断货分析/亚马逊/缺货台账/台账回推_<YYYYMMDD>.xlsx`（2026-11-13 新增，C 方案）
+        先回推断货区间写回 12 本簿的「缺货起止表」（开始/结束两列），**再**出缺货表。
+        为什么先做：实时速度 = 当月累计 ÷ (已过天数 − 当月缺货天数)，分母到锚点−1，
+        台账也延到锚点−1 —— 顺序反了就会每天少扣一天（详见 pipeline/tools/oos_ledger.py）。
       `断货分析/亚马逊/每日缺货/<YYYYMMDD>/亚马逊美客多EMAG缺货情况表.xlsx`（2026-10-22 新增）
-        三级标记：一级 可售天数+7<计划备货天数 / 二级 库存0有在途 / 三级 库存0无在途
+        三级标记：一级 可售天数(含在途G)+7<计划备货天数 / 二级 库存0有在途 / 三级 库存0无在途
+        （2026-11-26 起可售天数含在途G，与日销表「在售在途可售天数」AG 同口径；
+          旧口径（只看现货）会把在途货全报一级，实测一级虚高 305 行/21%。）
         （2026-10-29 起：三级里「今年从未有过销量」的 SKU 单列到「未起量」sheet，
           不计入缺货数。为什么：可售为 0 本来就没货可卖，近30天销量 0 是结果不是原因，
           只按近30天销量判会把「断货导致的 0」误判成「弃售」。实测 20261028 的
@@ -48,10 +57,28 @@
     回写失败不影响跑批（月末封存前 status_sync 还有全量兜底）。
     --no-status-fix       关闭回写（复现旧行为对比时用）
 
+商品资料整合表随日销刷新（2026-11-25 新增，**默认开启**）：
+    跑批成功后原地刷新 `sale_file_gen/商品信息/商品资料_程序整合版.xlsx`：
+      ① 库存4列（美客多均库存/可售、eMAG、日销北美可售）+ 新品建档
+      ② 评级/类型/ASIN（按上一完整月月销表）
+      ③ 前台链接5列（美客多商品号/产品号/链接、eMAG PNK/链接）
+    **人工字段（成本/供应商/EAN/中文品名/状态等）完全不动、以整合版为准**——
+    用户人工资料仍在整理中，避免主目录旧人工版覆盖整合版补录。
+    每步先备份整合表（.bak_YYYYMMDD_HHMMSS）；失败只提示、不影响跑批与归档。
+    --no-product-master   关闭这一步
+
 体检相关：
     --check-only          只做跑前体检，不跑
     --no-check            跳过体检直接跑
     --force               体检红灯也照跑（缺报告 / 渠道错位 / SKU 归属不符的簿会被整份跳过）
+
+只刷货件（2026-11-13 新增，给「导完货件想先看一眼」用）：
+    --ship-only           不读任何报告，只把 `货件/` 下的票匹配进 14 本簿的货件列
+                          （顺带补行 / 状态回刷 / 月汇总 / 结构维护），不动库存和销量列。
+                          自动跳过体检、缺货表、断货明细、归档 —— 检查完再跑全批即可。
+                          加 --dry-run 可先看「每本簿名下有几票几件」不落盘：
+                              python pipeline/run.py --ship-only --dry-run
+                              python pipeline/run.py --ship-only --only 英国,欧洲
 
 体检是「十项」，其中两项是硬闸（2026-10-22 前置）：
     ⑨ 订单报告渠道整份错位（下错站点）
@@ -62,8 +89,10 @@
 与原来「python daily_update/runner.py」完全一致，不做任何导入层面的改动。
 """
 import os
+import io
 import subprocess
 import sys
+import contextlib
 
 _HERE = os.path.dirname(os.path.abspath(__file__))   # …\Daily_Sales_Report\pipeline
 _DSR = os.path.dirname(_HERE)                        # …\Daily_Sales_Report
@@ -71,8 +100,8 @@ _CORE = os.path.join(_HERE, "core")
 
 _FLAGS = ("--no-check", "--check-only", "--force", "--no-archive",
           "--archive-only", "--force-archive", "--no-shortage", "--no-stockout",
-          "--trend", "--keep-unsold", "--no-history", "--legacy-dos",
-          "--no-status-fix")
+          "--trend", "--keep-unsold", "--no-history", "--legacy-dos", "--stock-dos",
+          "--no-status-fix", "--ship-only", "--no-oos", "--no-product-master")
 
 
 def _resolve_day(runner_args):
@@ -142,6 +171,55 @@ def _run_precheck(runner_args):
     return True, ""
 
 
+def _oos_ledger(runner_args):
+    """缺货台账（断货起止）自动维护 —— C 方案（2026-11-13 接入日跑）。
+
+    做什么：从「可售快照历史 + 历史缺货表」回推每个 (站点, 账号, SKU) 的断货区间，
+    写回各簿「透视」页里那张**手工维护**的缺货起止表的「开始/结束」两列；
+    「上月/当月天数」是活公式，写进去就自动重算。
+    这是「实时速度 = 当月累计 ÷ (已过天数 − 当月缺货天数)」这个减数的唯一来源。
+
+    **为什么必须排在缺货表之前**（顺序不能调换）：
+      分母口径是 DAY(锚点−1)，台账里「至今仍断」的结束日也写「锚点−1」。
+      先在锚点日 D 把台账延到 D−1，紧接着缺货表用 DAY(D−1) 做分母、减数也只到 D−1，
+      两边窗口严格对齐。反过来（先出缺货表、再补台账）会**永远慢一天**——
+      每天的「当月缺货天数」里都缺着昨天那一天，而分母已经算进了昨天。
+
+    幂等：同一段重跑只改结束日，不重复追加（见 oos_ledger.write_book 的落位规则）。
+    全流程 30~60 秒（只开销在 12 本簿的读+写一轮），失败只提示、不影响跑批与归档。
+    """
+    tools = os.path.join(_HERE, "tools")
+    for p in (_CORE, tools):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    try:
+        import oos_ledger
+    except Exception as e:
+        print(f"[缺货台账] !! 导入失败 {e!r}（跳过，实时速度退回不扣缺货天数）", flush=True)
+        return
+    args = ["--extend", "--apply"]
+    day = _resolve_day(runner_args)
+    if day:
+        args += ["--day", day]
+    print("\n[缺货台账] 回推断货区间 → 写回各簿「缺货起止表」", flush=True)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            oos_ledger.main(args)
+    except Exception as e:
+        print(f"[缺货台账] !! 执行失败 {e!r}（不影响已完成的跑批）", flush=True)
+        return
+    # 只回放决策行：数据源天数 / 回推规模 / 覆盖不足日 / 剔除数 / 写回统计
+    for s in (buf.getvalue() or "").splitlines():
+        t = s.strip()
+        if not t:
+            continue
+        if (t.startswith(("数据源", "回推出", "完成：", "复核表")) or
+                "覆盖不足" in t or "已剔除" in t or t.startswith("没有可回推")):
+            print("  " + t, flush=True)
+    print("[缺货台账] 完成", flush=True)
+
+
 def _shortage(runner_args):
     """缺货情况表：随日销表周期输出（2026-10-22 需求）。
 
@@ -175,6 +253,9 @@ def _shortage(runner_args):
     # --legacy-dos：一级判定回退到「可售÷近30天日均」（2026-10-29 前口径）
     if "--legacy-dos" in runner_args:
         args.append("--legacy-dos")
+    # --stock-dos：可售天数只看现货（日销表 AF 口径）。默认含在途G（AG 口径，2026-11-26 起）
+    if "--stock-dos" in runner_args:
+        args.append("--stock-dos")
     print("\n[缺货表] 生成亚马逊/美客多/eMAG 缺货情况表", flush=True)
     try:
         shortage_report.main(args)
@@ -272,6 +353,69 @@ def _trend(runner_args):
     print("[趋势月报] 完成", flush=True)
 
 
+def _product_master(runner_args):
+    """商品资料整合表随日销刷新（2026-11-25 接入，默认开启）。
+
+    跑批成功后原地刷新 `sale_file_gen/商品信息/商品资料_程序整合版.xlsx`：
+      ① 库存4列 + 新品建档（build_program_product_master.py --refresh-inplace）
+      ② 评级/类型/ASIN（refresh_product_master.py --apply）
+      ③ 前台链接5列（build_product_front_links.py --apply --inplace）
+
+    **人工字段绝不碰**：人工资料仍在整理，以整合版现状为准。①②③ 只写自动列，
+    且每步内部对整合表自身先备份。基准月=上一完整月（快照日往前推一个月）；
+    库存/链接快照=当天。任一步失败只提示，不影响跑批结果与归档。
+    """
+    tools = os.path.join(_HERE, "tools")
+    sale = os.path.dirname(_DSR)                      # …\sale_file_gen
+    out = os.path.join(sale, "商品信息", "商品资料_程序整合版.xlsx")
+    if not os.path.exists(out):
+        print(f"[商品资料] !! 整合表不存在，跳过：{out}", flush=True)
+        return
+
+    day = _resolve_day(runner_args) or ""             # YYYYMMDD
+    stock_period, snap = day[:6], day
+    # 评级基准月 = 上一完整月（快照 20261125 → 202610）
+    period = ""
+    if len(day) == 8:
+        y, m = int(day[:4]), int(day[4:6]) - 1
+        if m == 0:
+            y, m = y - 1, 12
+        period = f"{y:04d}{m:02d}"
+
+    steps = [
+        ("库存+新品", os.path.join(tools, "build_program_product_master.py"),
+         ["--refresh-inplace", "--apply", "--stock-period", stock_period,
+          "--snapshot", snap] + (["--period", period] if period else [])),
+        ("评级/ASIN", os.path.join(tools, "refresh_product_master.py"),
+         ["--product", out, "--apply"] + (["--period", period] if period else [])),
+        ("前台链接", os.path.join(tools, "build_product_front_links.py"),
+         ["--product", out, "--apply", "--inplace", "--period", stock_period,
+          "--snapshot", snap]),
+    ]
+    print("\n[商品资料] 随日销刷新整合表（人工字段不动）", flush=True)
+    for name, script, extra in steps:
+        if not os.path.exists(script):
+            print(f"[商品资料] !! 找不到 {os.path.basename(script)}（跳过）", flush=True)
+            continue
+        cmd = [sys.executable, script] + extra
+        try:
+            r = subprocess.run(cmd, cwd=_DSR, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=1800)
+            out_lines = [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
+            if r.returncode != 0:
+                tail = "\n".join((out_lines + (r.stderr or "").strip().splitlines())[-6:])
+                print(f"[商品资料] !! {name}退出码 {r.returncode}（不影响跑批）\n{tail}", flush=True)
+                continue
+            # 只回放关键行：备份/建档/写入/备份路径
+            for s in out_lines:
+                if (s.startswith(("[备份]", "[写出]", "[写入]", "[建档]", "[源表]", "[基底]"))
+                        or s.startswith("写入格数") or "备份 " in s):
+                    print("  " + s, flush=True)
+        except Exception as e:
+            print(f"[商品资料] !! {name}执行失败 {e!r}（不影响跑批）", flush=True)
+    print("[商品资料] 完成", flush=True)
+
+
 def _ensure_emag(runner_args):
     """EMAG 分段报告自动合并（2026-10-27 新增）。
 
@@ -322,9 +466,17 @@ def main():
     force_archive = "--force-archive" in argv
     no_shortage = "--no-shortage" in argv
     no_stockout = "--no-stockout" in argv
+    no_oos = "--no-oos" in argv                  # 不维护缺货台账（断货起止）
     trend = "--trend" in argv                # 趋势月报默认关，显式 --trend 才跑
     no_status_fix = "--no-status-fix" in argv    # 取消单回写默认开，显式才关
+    ship_only = "--ship-only" in argv            # 只刷货件列（2026-11-13）
+    no_product_master = "--no-product-master" in argv  # 商品资料随日销刷新默认开
     runner_args = [a for a in argv if a not in _FLAGS]
+    # 只刷货件：不读报告 ⇒ 体检（查报告完整性）对它没意义，默认跳过；
+    # 也必然不该写缺货表/断货明细/归档（那三样都基于当日报告，和货件无关）。
+    if ship_only and not no_check and not check_only:
+        no_check = True
+        print("[货件] --ship-only：跳过跑前体检（该模式不读报告）", flush=True)
 
     if archive_only:                      # 只归档：不体检、不跑批
         _archive(runner_args, force_overwrite=force_archive)
@@ -347,7 +499,8 @@ def main():
     # EMAG 分段报告合并（2026-10-27）：必须在体检之前，否则会误报「缺必需报告」。
     # dry-run 也执行：它只是把用户给的分段原件合成一份**输入物料**（原件保留、不动任何
     # 工作簿），若 dry-run 跳过就会给出与实跑不一致的红灯，失去预演意义。
-    _ensure_emag(runner_args)
+    if not ship_only:                     # 只刷货件时报告与本模式无关，不合并
+        _ensure_emag(runner_args)
 
     if not no_check:
         ok, why = _run_precheck(runner_args)
@@ -365,16 +518,29 @@ def main():
     cmd = [sys.executable, runner] + runner_args
     if no_status_fix:
         cmd.append("--no-status-fix")
+    if ship_only:
+        cmd.append("--ship-only")
     rc = subprocess.call(cmd, cwd=_DSR)
     if rc == 0:
-        if not no_shortage and not dry_run:
-            _shortage(runner_args)                             # 缺货情况表（随日销周期）
-        if not no_stockout and not dry_run:
-            _stockout(runner_args)                             # 断货明细（详细版，2026-10-28）
-        if trend and not dry_run:
-            _trend(runner_args)                                # 趋势月报（默认关，--trend）
-        if not no_archive and not dry_run:
-            _archive(runner_args, force_overwrite=force_archive)   # 跑批成功才留档
+        if ship_only:
+            # 货件只刷：缺货表/断货明细/归档都基于当日报告，与本次改动无关，一律不跑
+            print("\n[货件] --ship-only 完成：只刷了货件列，缺货表/断货明细/归档已跳过"
+                  "\n       检查无误后跑 `python pipeline/run.py` 出完整日销批", flush=True)
+        else:
+            # 缺货台账必须排在缺货表**之前**：分母是 DAY(锚点−1)，台账也延到锚点−1，
+            # 这样缺货表读到的「当月缺货天数」和分母窗口严丝合缝（详见 _oos_ledger 注释）。
+            if not no_oos and not dry_run:
+                _oos_ledger(runner_args)                           # 缺货台账（2026-11-13）
+            if not no_shortage and not dry_run:
+                _shortage(runner_args)                             # 缺货情况表（随日销周期）
+            if not no_stockout and not dry_run:
+                _stockout(runner_args)                             # 断货明细（详细版，2026-10-28）
+            if trend and not dry_run:
+                _trend(runner_args)                                # 趋势月报（默认关，--trend）
+            if not no_product_master and not dry_run:
+                _product_master(runner_args)                       # 商品资料随日销刷新（默认开）
+            if not no_archive and not dry_run:
+                _archive(runner_args, force_overwrite=force_archive)   # 跑批成功才留档
     elif rc != 0:
         print(f"[归档] runner 退出码 {rc}，本次不归档", flush=True)
     elif dry_run:

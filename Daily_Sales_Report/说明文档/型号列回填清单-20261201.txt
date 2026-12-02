@@ -1,0 +1,170 @@
+日销表型号列回填清单
+商品资料源：C:\Users\dell\Desktop\work-main\sale_file_gen\商品信息\商品资料.xlsx
+统计：{'已一致': 5015, '待改': 440, '空格/公式(跳过)': 14, '资料无型号(跳过)': 1}
+
+## Interflowd北美加拿大库存销售表.xlsx（48）
+SKU	现值(商品名)	应改为(商品资料型号)	Sheet	行
+G594	Ibywind for Xiaomi Redmi Note 17 4G/5G Screen Protector,2 Pa	Xiaomi Redmi Note 17 4G/5G	美国-每日库存分析表	77
+G595	Ibywind for Xiaomi Redmi Note 17 Pro 5G Screen Protector,2 P	Xiaomi Redmi Note 17 Pro 5G	美国-每日库存分析表	78
+G596	Ibywind for Xiaomi Redmi Note 17 Pro Max 5G Screen Protector	Xiaomi Redmi Note 17 Pro Max 5G	美国-每日库存分析表	79
+G597	Ibywind for Sony Xperia 10 VIII 5G Screen Protector,2 Pack,9	Sony Xperia 10 VIII 5G	美国-每日库存分析表	80
+G598	Ibywind for Xiaomi Redmi 17 4G/5G Screen Protector,2 Pack,9H	Xiaomi Redmi 17 4G/5G	美国-每日库存分析表	81
+G600	Ibywind for Xiaomi 18 Pro 5G Screen Protector,2 Pack,9H Hard	Xiaomi 18 Pro 5G	美国-每日库存分析表	82
+G601	Ibywind for Xiaomi 18 Pro Max 5G Screen Protector,2 Pack,9H 	Xiaomi 18 Pro Max 5G	美国-每日库存分析表	83
+G599	Ibywind for vivo X500 Pro 5G Screen Protector,2 Pack,9H Hard	vivo X500 Pro 5G	美国-每日库存分析表	84
+G602	Ibywind for Samsung Galaxy F70 Pro/M47 5G Screen Protector,2	Samsung Galaxy F70 Pro/M47 5G	美国-每日库存分析表	86
+G603	Ibywind for Honor Magic V6 5G Screen Protector,2 Pack,9H Har	Honor Magic V6 5G	美国-每日库存分析表	87
+G605	Ibywind for Xiaomi Redmi 17c 5G Screen Protector,2 Pack,9H H	Xiaomi Redmi 17c 5G	美国-每日库存分析表	88
+G604	Ibywind for Xiaomi Poco X8 5G Screen Protector,2 Pack,9H Har	Xiaomi Poco X8 5G	美国-每日库存分析表	89
+
+## Interflowd沙特库存销售表.xlsx（32）
+SKU	现值(商品名)	应改为(商品资料型号)	Sheet	行
+G566	Ibywind for iPhone Duo 5G Screen Protector,2-Pack,9H Hardnes	Apple iPhone Duo 5G	沙特-每日库存分析表	7
+G592	Ibywind for Xiaomi Poco F9 Pro/Redmi K100 Pro 5G Screen Prot	Xiaomi Poco F9 Pro/Redmi K100 Pro 5G	沙特-每日库存分析表	16
+G593	Ibywind for Xiaomi Poco F9 Ultra/Redmi K100 Pro Max 5G Scree	Xiaomi Poco F9 Ultra/Redmi K100 Pro Max 5G	沙特-每日库存分析表	17
+G594	Ibywind for Xiaomi Redmi Note 17 4G/5G Screen Protector,2-Pa	Xiaomi Redmi Note 17 4G/5G	沙特-每日库存分析表	18
+G595	Ibywind for Xiaomi Redmi Note 17 Pro 5G Screen Protector,2-P	Xiaomi Redmi Note 17 Pro 5G	沙特-每日库存分析表	19
+G596	Ibywind for Xiaomi Redmi Note 17 Pro Max 5G Screen Protector	Xiaomi Redmi Note 17 Pro Max 5G	沙特-每日库存分析表	20
+G597	Ibywind for Sony Xperia 10 VIII 5G Screen Protector,2-Pack,9	Sony Xperia 10 VIII 5G	沙特-每日库存分析表	21
+G598	Ibywind for Xiaomi Redmi 17 4G/5G Screen Protector,2-Pack,9H	Xiaomi Redmi 17 4G/5G	沙特-每日库存分析表	22
+G599	Ibywind for vivo X500 Pro 5G Screen Protector,2-Pack,9H Hard	vivo X500 Pro 5G	沙特-每日库存分析表	23
+G600	Ibywind for Xiaomi 18 Pro 5G Screen Protector,2-Pack,9H Hard	Xiaomi 18 Pro 5G	沙特-每日库存分析表	24
+G601	Ibywind for Xiaomi 18 Pro Max 5G Screen Protector,2-Pack,9H 	Xiaomi 18 Pro Max 5G	沙特-每日库存分析表	25
+K013-016	Ibywind for iPhone 17 Pro Max/18 Pro Max case,Anti-Yellow,Sc	iPhone 17 ProMax/18 ProMax 5G	沙特-每日库存分析表	31
+
+## Interflowd澳大利亚库存销售表.xlsx（20）
+SKU	现值(商品名)	应改为(商品资料型号)	Sheet	行
+G598	Ibywind for Xiaomi Redmi 17 4G/5G Screen Protector,2 Pack 9H	Xiaomi Redmi 17 4G/5G	澳大利亚-每日库存分析表	81
+G600	Ibywind for Xiaomi 18 Pro 5G Screen Protector,2 Pack 9H Hard	Xiaomi 18 Pro 5G	澳大利亚-每日库存分析表	82
+G601	Ibywind for Xiaomi 18 Pro Max 5G Screen Protector,2 Pack 9H 	Xiaomi 18 Pro Max 5G	澳大利亚-每日库存分析表	83
+G599	Ibywind for vivo X500 Pro 5G Screen Protector,2 Pack 9H Hard	vivo X500 Pro 5G	澳大利亚-每日库存分析表	84
+G602	Ibywind for Samsung Galaxy F70 Pro/M47 5G Screen Protector,2	Samsung Galaxy F70 Pro/M47 5G	澳大利亚-每日库存分析表	85
+G603	Ibywind for Honor Magic V6 5G Screen Protector,2 Pack 9H Har	Honor Magic V6 5G	澳大利亚-每日库存分析表	86
+G605	Ibywind for Xiaomi Redmi 17c 5G Screen Protector,2 Pack 9H H	Xiaomi Redmi 17c 5G	澳大利亚-每日库存分析表	87
+G604	Ibywind for Xiaomi Poco X8 5G Screen Protector,2 Pack 9H Har	Xiaomi Poco X8 5G	澳大利亚-每日库存分析表	88
+G606	Ibywind for Xiaomi Poco C95 Pro/M8x 5G Screen Protector,2 Pa	Xiaomi Poco C95 Pro/M8x 5G	澳大利亚-每日库存分析表	89
+G607	Ibywind for vivo V80 5G Screen Protector,2 Pack 9H Hardness 	vivo V80 5G	澳大利亚-每日库存分析表	90
+G608	Ibywind for OPPO Find X10 5G Screen Protector,2 Pack 9H Hard	Oppo Find X10 5G	澳大利亚-每日库存分析表	91
+G609	Ibywind for OPPO Find X10 Pro Max 5G Screen Protector,2 Pack	Oppo Find X10 Pro Max 5G	澳大利亚-每日库存分析表	92
+
+## Interflowd英国库存销售表.xlsx（19）
+SKU	现值(商品名)	应改为(商品资料型号)	Sheet	行
+G599	Ibywind for vivo X500 Pro 5G Screen Protector,2-Pack,9H Hard	vivo X500 Pro 5G	英国-每日库存分析表	7
+G600	Ibywind for Xiaomi 18 Pro 5G Screen Protector,2-Pack,9H Hard	Xiaomi 18 Pro 5G	英国-每日库存分析表	8
+G601	Ibywind for Xiaomi 18 Pro Max 5G Screen Protector,2-Pack,9H 	Xiaomi 18 Pro Max 5G	英国-每日库存分析表	9
+G602	Ibywind for Samsung Galaxy F70 Pro/M47 5G Screen Protector,2	Samsung Galaxy F70 Pro/M47 5G	英国-每日库存分析表	10
+G603	Ibywind for Honor Magic V6 5G Screen Protector,2-Pack,9H Har	Honor Magic V6 5G	英国-每日库存分析表	11
+G604	Ibywind for Xiaomi Poco X8 5G Screen Protector,2-Pack,9H Har	Xiaomi Poco X8 5G	英国-每日库存分析表	12
+G605	Ibywind for Xiaomi Redmi 17c 5G Screen Protector,2-Pack,9H H	Xiaomi Redmi 17c 5G	英国-每日库存分析表	13
+G606	Ibywind for Xiaomi Poco C95 Pro/M8x 5G Screen Protector,2-Pa	Xiaomi Poco C95 Pro/M8x 5G	英国-每日库存分析表	14
+G607	Ibywind for vivo V80 5G Screen Protector,2-Pack,9H Hardness 	vivo V80 5G	英国-每日库存分析表	15
+G608	Ibywind for OPPO Find X10 5G Screen Protector,2-Pack,9H Hard	Oppo Find X10 5G	英国-每日库存分析表	16
+G609	Ibywind for OPPO Find X10 Pro Max 5G Screen Protector,2-Pack	Oppo Find X10 Pro Max 5G	英国-每日库存分析表	17
+G610	Ibywind for OPPO Find X10 Pro Max 5G Screen Protector,2-Pack	vivo X500 Pro Max 5G	英国-每日库存分析表	18
+
+## Interflowd阿联酋库存销售表.xlsx（32）
+SKU	现值(商品名)	应改为(商品资料型号)	Sheet	行
+G566	Ibywind for iPhone Duo 5G Screen Protector,2-Pack,9H Hardnes	Apple iPhone Duo 5G	阿联酋-每日库存分析表	42
+G592	Ibywind for Xiaomi Poco F9 Pro/Redmi K100 Pro 5G Screen Prot	Xiaomi Poco F9 Pro/Redmi K100 Pro 5G	阿联酋-每日库存分析表	43
+G593	Ibywind for Xiaomi Poco F9 Ultra/Redmi K100 Pro Max 5G Scree	Xiaomi Poco F9 Ultra/Redmi K100 Pro Max 5G	阿联酋-每日库存分析表	44
+K013-016	Ibywind for iPhone 17 Pro Max/18 Pro Max case,Anti-Yellow,Sc	iPhone 17 ProMax/18 ProMax 5G	阿联酋-每日库存分析表	45
+K013-017	Ibywind for iPhone 17 Pro Max/18 Pro Max case,Anti-Yellow,Sc	iPhone 17 ProMax/18 ProMax 5G	阿联酋-每日库存分析表	46
+K013-018	Ibywind for iPhone 17 Pro Max/18 Pro Max case,Anti-Yellow,Sc	iPhone 17 ProMax/18 ProMax 5G	阿联酋-每日库存分析表	47
+K013-019	Ibywind for iPhone 17 Pro Max/18 Pro Max case,Anti-Yellow,Sc	iPhone 17 ProMax/18 ProMax 5G	阿联酋-每日库存分析表	48
+K013-020	Ibywind for iPhone 17 Pro Max/18 Pro Max case,Anti-Yellow,Sc	iPhone 17 ProMax/18 ProMax 5G	阿联酋-每日库存分析表	49
+G594	Ibywind for Xiaomi Redmi Note 17 4G/5G Screen Protector,2-Pa	Xiaomi Redmi Note 17 4G/5G	阿联酋-每日库存分析表	50
+G595	Ibywind for Xiaomi Redmi Note 17 Pro 5G Screen Protector,2-P	Xiaomi Redmi Note 17 Pro 5G	阿联酋-每日库存分析表	51
+G596	Ibywind for Xiaomi Redmi Note 17 Pro Max 5G Screen Protector	Xiaomi Redmi Note 17 Pro Max 5G	阿联酋-每日库存分析表	52
+G597	Ibywind for Sony Xperia 10 VIII 5G Screen Protector,2-Pack,9	Sony Xperia 10 VIII 5G	阿联酋-每日库存分析表	53
+
+## 北美加拿大库存销售表.xlsx（184）
+SKU	现值(商品名)	应改为(商品资料型号)	Sheet	行
+G566	Ibywind Mica para iPhone Duo 5G,2 Piezas Dureza 9H Cristal T	Apple iPhone Duo 5G	美国-每日库存分析表	378
+G592	Ibywind Mica para Xiaomi Poco F9 Pro/Redmi K100 Pro 5G,2 Pie	Xiaomi Poco F9 Pro/Redmi K100 Pro 5G	美国-每日库存分析表	379
+G593	Ibywind Mica para Xiaomi Poco F9 Ultra/Redmi K100 Pro Max 5G	Xiaomi Poco F9 Ultra/Redmi K100 Pro Max 5G	美国-每日库存分析表	380
+G594	Ibywind Mica para Xiaomi Redmi Note 17 4G/5G,2 Piezas Dureza	Xiaomi Redmi Note 17 4G/5G	美国-每日库存分析表	381
+G595	Ibywind Mica para Xiaomi Redmi Note 17 Pro 5G,2 Piezas Durez	Xiaomi Redmi Note 17 Pro 5G	美国-每日库存分析表	382
+G596	Ibywind Mica para Xiaomi Redmi Note 17 Pro Max 5G,2 Piezas D	Xiaomi Redmi Note 17 Pro Max 5G	美国-每日库存分析表	383
+G597	Ibywind Mica para Sony Xperia 10 VIII 5G,2 Piezas Dureza 9H 	Sony Xperia 10 VIII 5G	美国-每日库存分析表	384
+G598	Ibywind Mica para Xiaomi Redmi 17 4G/5G,2 Piezas Dureza 9H C	Xiaomi Redmi 17 4G/5G	美国-每日库存分析表	385
+K013-016	Ibywind para iPhone 17 Pro Max/18 Pro MAX Funda, antiamarill	iPhone 17 ProMax/18 ProMax 5G	美国-每日库存分析表	386
+K013-017	Ibywind para iPhone 17 Pro Max/18 Pro MAX Funda, antiamarill	iPhone 17 ProMax/18 ProMax 5G	美国-每日库存分析表	387
+K013-018	Ibywind para iPhone 17 Pro Max/18 Pro MAX Funda, antiamarill	iPhone 17 ProMax/18 ProMax 5G	美国-每日库存分析表	388
+K013-019	Ibywind para iPhone 17 Pro Max/18 Pro MAX Funda, antiamarill	iPhone 17 ProMax/18 ProMax 5G	美国-每日库存分析表	389
+
+## 印度库存销售表.xlsx（21）
+SKU	现值(商品名)	应改为(商品资料型号)	Sheet	行
+G598	Ibywind for Xiaomi Redmi 17 4G/5G Screen Protector,2-Pack,9H	Xiaomi Redmi 17 4G/5G	印度-每日库存分析表	439
+G600	Ibywind for Xiaomi 18 Pro 5G Screen Protector,2-Pack,9H Hard	Xiaomi 18 Pro 5G	印度-每日库存分析表	440
+G601	Ibywind for Xiaomi 18 Pro Max 5G Screen Protector,2-Pack,9H 	Xiaomi 18 Pro Max 5G	印度-每日库存分析表	441
+G599	Ibywind for vivo X500 Pro 5G Screen Protector,2-Pack,9H Hard	vivo X500 Pro 5G	印度-每日库存分析表	442
+G247	Ibywind 2 Pack Screen Protector For Poco F4 GT,9H Hardness T	Xiaomi Poco F4 5G	印度-每日库存分析表	443
+G602	Ibywind for Samsung Galaxy F70 Pro/M47 5G Screen Protector,2	Samsung Galaxy F70 Pro/M47 5G	印度-每日库存分析表	444
+G603	Ibywind for Honor Magic V6 5G Screen Protector,2-Pack,9H Har	Honor Magic V6 5G	印度-每日库存分析表	445
+G605	Ibywind for Xiaomi Redmi 17c 5G Screen Protector,2-Pack,9H H	Xiaomi Redmi 17c 5G	印度-每日库存分析表	446
+G604	Ibywind for Xiaomi Poco X8 5G Screen Protector,2-Pack,9H Har	Xiaomi Poco X8 5G	印度-每日库存分析表	447
+G606	Ibywind for Xiaomi Poco C95 Pro/M8x 5G Screen Protector,2-Pa	Xiaomi Poco C95 Pro/M8x 5G	印度-每日库存分析表	448
+G607	Ibywind for vivo V80 5G Screen Protector,2-Pack,9H Hardness 	vivo V80 5G	印度-每日库存分析表	449
+G608	Ibywind for OPPO Find X10 5G Screen Protector,2-Pack,9H Hard	Oppo Find X10 5G	印度-每日库存分析表	450
+
+## 日本库存销售表.xlsx（19）
+SKU	现值(商品名)	应改为(商品资料型号)	Sheet	行
+G600	Ibywind 対応 Xiaomi 18 Pro 5G ガラスフィルム 2 枚保護フィルム ガイド枠付き 背面シート（1	Xiaomi 18 Pro 5G	日本-每日库存分析表	449
+G601	Ibywind 対応 Xiaomi 18 Pro Max 5G ガラスフィルム 2 枚保護フィルム ガイド枠付き 背面シ	Xiaomi 18 Pro Max 5G	日本-每日库存分析表	450
+G599	Ibywind 対応 vivo X500 Pro 5G ガラスフィルム 2 枚保護フィルム ガイド枠付き レンズカバー（	vivo X500 Pro 5G	日本-每日库存分析表	451
+G602	Ibywind 対応 Samsung Galaxy F70 Pro/M47 5G ガラスフィルム 2 枚保護フィルム ガ	Samsung Galaxy F70 Pro/M47 5G	日本-每日库存分析表	453
+G603	Ibywind 対応 Honor Magic V6 5G ガラスフィルム 2 枚保護フィルム ガイド枠付き レンズカバー	Honor Magic V6 5G	日本-每日库存分析表	454
+G605	Ibywind 対応 Xiaomi Redmi 17c 5G ガラスフィルム 2 枚保護フィルム ガイド枠付き レンズカ	Xiaomi Redmi 17c 5G	日本-每日库存分析表	455
+G604	Ibywind 対応 Xiaomi Poco X8 5G ガラスフィルム 2 枚保護フィルム ガイド枠付き レンズカバー	Xiaomi Poco X8 5G	日本-每日库存分析表	456
+G606	Ibywind 対応 Xiaomi Poco C95 Pro/M8x 5G ガラスフィルム 2 枚保護フィルム ガイド枠	Xiaomi Poco C95 Pro/M8x 5G	日本-每日库存分析表	457
+G607	Ibywind 対応 vivo V80 5G ガラスフィルム 2 枚保護フィルム ガイド枠付き レンズカバー（1枚）背面	vivo V80 5G	日本-每日库存分析表	458
+G608	Ibywind 対応 OPPO Find X10 5G ガラスフィルム 2 枚保護フィルム ガイド枠付き レンズカバー（	Oppo Find X10 5G	日本-每日库存分析表	459
+G609	Ibywind 対応 OPPO Find X10 Pro Max 5G ガラスフィルム 2 枚保護フィルム ガイド枠付き	Oppo Find X10 Pro Max 5G	日本-每日库存分析表	460
+G610	Ibywind 対応 OPPO Find X10 Pro Max 5G ガラスフィルム 2 枚保護フィルム ガイド枠付き	vivo X500 Pro Max 5G	日本-每日库存分析表	461
+
+## 欧盟英国库存销售表.xlsx（30）
+SKU	现值(商品名)	应改为(商品资料型号)	Sheet	行
+G598	Ibywind for Xiaomi Redmi 17 4G/5G Screen Protector,2-Pack,9H	Xiaomi Redmi 17 4G/5G	英国-每日库存分析表	466
+G212	Ibywind Schutzfolie kompatibel mit Samsung Galaxy M22 4G 6.4	Samsung Galaxy M22 4G	英国-每日库存分析表	467
+G272	Ibywind Schutzfolie für Honor Magic 4 Lite 5G (6,81 Zoll), m	Honor Magic4 Lite 5G	英国-每日库存分析表	468
+G302	Ibywind schutzfolie kompatibel mit Motorola Moto G72 4G(6.6 	Motorola Moto G72 4G	英国-每日库存分析表	469
+K001	Ibywind Hülle für Samsung Galaxy S24 5G,1 Handyhülle mit 1 T	Samsung Galaxy S24 5G	英国-每日库存分析表	470
+K004	Ibywind Hülle für Samsung Galaxy S24 5G,1 Handyhülle mit 1 T	Samsung Galaxy S24 5G	英国-每日库存分析表	471
+K005	Ibywind Hülle für Samsung Galaxy S24+/S24 Plus 5G,1 Handyhül	Samsung Galaxy S24+ 5G	英国-每日库存分析表	472
+G434	Ibywind 2 Pack Screen Protector For Xiaomi Redmi Note 14 4G 	Xiaomi Redmi Note 14 4G	英国-每日库存分析表	473
+G598	Ibywind Schutzfolie für Xiaomi Redmi 17 4G/5G,2 Stück 9H Pan	Xiaomi Redmi 17 4G/5G	欧洲-每日库存分析表	465
+K001	Ibywind Hülle für Samsung Galaxy S24 5G,1 Handyhülle mit 1 T	Samsung Galaxy S24 5G	欧洲-每日库存分析表	466
+G600	Ibywind Schutzfolie für Xiaomi 18 Pro 5G,2 Stück 9H Panzer-G	Xiaomi 18 Pro 5G	欧洲-每日库存分析表	467
+G601	Ibywind Schutzfolie für Xiaomi 18 Pro Max 5G,2 Stück 9H Panz	Xiaomi 18 Pro Max 5G	欧洲-每日库存分析表	468
+
+## 罗马尼亚库存销售表.xlsx（1）
+SKU	现值(商品名)	应改为(商品资料型号)	Sheet	行
+G578	Oppo Reno 16c/16 F 5G	Oppo Reno 16c/Reno 16 F 5G	罗马尼亚-每日库存分析表	294
+
+## 美客多库存销售表.xlsx（10）
+SKU	现值(商品名)	应改为(商品资料型号)	Sheet	行
+G592	Poco F9 Pro/Redmi K100 Pro 5G	Xiaomi Poco F9 Pro/Redmi K100 Pro 5G	墨西哥-每日库存分析表	355
+G593	Poco F9 Ultra/K100 Pro Max	Xiaomi Poco F9 Ultra/Redmi K100 Pro Max 5G	墨西哥-每日库存分析表	356
+G594	Xiaomi Redmi Note 17	Xiaomi Redmi Note 17 4G/5G	墨西哥-每日库存分析表	357
+G595	Redmi Note 17 Pro 5G	Xiaomi Redmi Note 17 Pro 5G	墨西哥-每日库存分析表	358
+G596	Redmi Note 17 Pro Max	Xiaomi Redmi Note 17 Pro Max 5G	墨西哥-每日库存分析表	359
+K013-016	iPhone 17 Pro Max/18 Pro Max 手机壳 Aria	iPhone 17 ProMax/18 ProMax 5G	墨西哥-每日库存分析表	360
+K013-017	iPhone 17 Pro Max/18 Pro Max 手机壳 Ripple	iPhone 17 ProMax/18 ProMax 5G	墨西哥-每日库存分析表	361
+K013-018	iPhone 17 Pro Max/18 Pro Max 手机壳 Strum	iPhone 17 ProMax/18 ProMax 5G	墨西哥-每日库存分析表	362
+K013-019	iPhone 17 Pro Max/18 Pro Max 手机壳 Bloop	iPhone 17 ProMax/18 ProMax 5G	墨西哥-每日库存分析表	363
+K013-020	iPhone 17 Pro Max/18 Pro Max 手机壳 Cadence	iPhone 17 ProMax/18 ProMax 5G	墨西哥-每日库存分析表	364
+
+## 阿联酋库存销售表.xlsx（24）
+SKU	现值(商品名)	应改为(商品资料型号)	Sheet	行
+G412	Ibywind 2 Pack Screen Protector For Xiaomi 15 5G 6.36",9H Ha	Xiaomi 15 5G	阿联酋-每日库存分析表	399
+G518	Ibywind for Nothing Phone (3a) Lite 5G Screen Protector,2-Pa	Nothing Phone (3a) Lite 5G	阿联酋-每日库存分析表	400
+G557	Ibywind for vivo X300 FE 5G Screen Protector,2-Pack,9H Hardn	vivo X300 FE 5G	阿联酋-每日库存分析表	401
+G560	Ibywind for vivo iQOO Z11x 5G Screen Protector,2-Pack,9H Har	vivo iQOO Z11x 5G	阿联酋-每日库存分析表	402
+G562	Ibywind for Xiaomi 17T 5G Screen Protector,2-Pack,9H Hardnes	Xiaomi 17T 5G	阿联酋-每日库存分析表	403
+G563	Ibywind for Xiaomi 17T Pro 5G Screen Protector,2-Pack,9H Har	Xiaomi 17T Pro 5G	阿联酋-每日库存分析表	404
+G564	Ibywind for iPhone 18 Pro 5G Screen Protector,2-Pack,9H Hard	Apple iPhone 18 Pro 5G	阿联酋-每日库存分析表	405
+G565	Ibywind for iPhone 18 Pro Max 5G Screen Protector,2-Pack,9H 	Apple iPhone 18 Pro Max 5G	阿联酋-每日库存分析表	406
+G567	Ibywind for Google Pixel 11 5G Screen Protector,2-Pack,9H Ha	Google Pixel 11 5G	阿联酋-每日库存分析表	407
+G568	Ibywind for Google Pixel 11 Pro 5G Screen Protector,2-Pack,9	Google Pixel 11 Pro 5G	阿联酋-每日库存分析表	408
+G569	Ibywind for Google Pixel 11 Pro XL 5G Screen Protector,2-Pac	Google Pixel 11 Pro XL 5G	阿联酋-每日库存分析表	409
+G570	Ibywind for Samsung Galaxy S26 FE 5G Screen Protector,2-Pack	Samsung Galaxy S26 FE 5G	阿联酋-每日库存分析表	410

@@ -90,9 +90,10 @@ ODS 原始数据层
 #        行数<100 不判。堵「只导半个月」保留率 100% 的静默漏导（锚点 `报告截断`）。
 #  附   菲律宾新订单报告「以一敌多」接入（**默认开**）        2026-10-09   707~842 / 1669~1673  USE_PH_NEW_ORDER_REPORT         是，菲整列口径
 #       ★2026-11-02 起默认 True（`PH_NEW_REPORT=0` 可回退）；同时**跳过 KSON 线下报告**（1795~1812）避免手工单双计
-#  附   菲新报告「订单状态 vs 平台状态」矛盾校验             2026-11-23   1045~1054 / 1109~1131  PH_DROP_PLATFORM_CANCELLED     否，默认只告警
+#  附   菲新报告「订单状态 vs 平台状态」矛盾校验             2026-11-23   1045~1054 / 1109~1131  PH_DROP_PLATFORM_CANCELLED     是，菲律宾 −34 件（11-23 起默认剔）
 #       `订单状态`=WMS 侧（已交运/已发货/取消）、`平台状态`=平台侧原始。实测 34 件平台已 CANCELLED 但
-#       WMS 仍写已交运 → 现口径算进销量。默认只打【严重·菲新报告状态矛盾】不改数；置 True 才剔除。
+#       WMS 仍写已交运 → 旧口径算进销量。**2026-11-23 业务确认「以平台状态为准」⇒ 默认剔除**；
+#       置 False 可回退为只告警（数字回到 3,445）。
 #  附   Shopee 跨境**台湾站**并入「虾皮境内」（含取消单剔除）  2026-11-02   433~443 / 1254/1273/1826  台湾 / other_shopee_cross_site / se_asia_sites   是，东南亚少 6 件
 #  附   亚马逊「欧洲」站改名「欧盟」导出的文件名别名         2026-10-30   230~267           resolve_report_path             是，找不到报表
 #
@@ -1050,10 +1051,12 @@ PH_API_ORDER_TYPES = {"Api订单", "API订单", "api订单"}       # 已知平�
 # 而「平台状态」是**平台侧**原始状态（Shopee=CANCELLED、Lazada=canceled、TikTok=CANCELLED…）。
 # 两者会互相矛盾：202610 实测 33 行 / 34 件，平台早已 CANCELLED，WMS 侧仍写「已交运/已发货」
 #   （Shopee 27 件全部如此；同一批单在旧的 Shopee 渠道报告里 100% 是 Cancelled）。
-# 现行口径只看「订单状态」⇒ 这 34 件被计入销量。是否剔除属**业务口径**，故默认只告警不改数；
-#   确认为「平台已取消就不计」后，把 PH_DROP_PLATFORM_CANCELLED 置 True 即自动剔除（可回滚）。
+# 现行口径只看「订单状态」⇒ 这 34 件会被计入销量。
+# ★ 2026-11-23 业务确认：统计口径 = 「三平台 + 一个 WMS 线下/手工」，平台侧已取消即为无效单
+#   ⇒ 默认改为剔除（True）。这不是"猜"，是业务给的判定：以平台状态为准。
+#   若要回退成"只告警不剔"，置 False 即可（数字会回到 3,445）。
 PH_PLATFORM_CANCEL_STATUS = {"CANCELLED", "CANCELED", "canceled", "cancelled", "cancel"}
-PH_DROP_PLATFORM_CANCELLED = False   # True = 剔除「平台状态已取消」的 contradicted 行（会改数字！）
+PH_DROP_PLATFORM_CANCELLED = True   # True = 剔除「平台状态已取消」的 contradicted 行（2026-11-23 起默认）
 PH_STATUS_CONFLICTS = []             # 供末尾汇总
 
 def get_belonging_ph_new_order_df(entity:str, sale_group:str, belonging_date:str, snapshot_date:str,
@@ -2281,6 +2284,36 @@ if __name__ == "__main__":
     other_sku_sale_df = total_last30d_other_order_df.groupby(by=["实体", "平台", "仓库", "站点", "sku"], dropna=False)["数量"].sum().reset_index()
     other_sku_sale_df = other_sku_sale_df.rename(columns={"数量":f"{cur_acct_cycle_date.strftime('%Y%m')}销量"})
     other_sku_sale_df.to_csv(os.path.join(tmp_dir,"other_sku_sale_df.csv"))
+
+    # ===== 2026-11-24 新增：全渠道订单级明细（供欧洲/北美/东南亚各国细表 data sheet 使用）=====
+    # 背景：此前只有东南亚落盘了 se_a_order_detail_df.csv（菲/泰/印尼细表 data 用），
+    #       欧洲/北美细表无 data sheet、订单状态不可追溯。业务要求「每个国家细表都能逐单追溯」。
+    # 做法：把三类来源（亚马逊 / 东南亚 / 其他渠道）的**聚合前逐笔订单**统一成同一 10 列 schema
+    #       落盘一份 all_order_detail_df.csv；各国细表工具按 (实体,平台,仓库,站点) 筛选生成 data。
+    # ⚠️ 只落盘、不改任何销量口径/产物；SKU 用源单原值（未做 asin→sku 归一），件数才是逐单忠实值。
+    def _std_detail(_df, _omap):
+        _d = _df.copy()
+        for _src, _dst in _omap.items():
+            if _src in _d.columns:
+                _d[_dst] = _d[_src]
+            elif _dst not in _d.columns:
+                _d[_dst] = None
+        for _c in ["订单号", "实体", "平台", "仓库", "站点", "sku", "数量", "下单时间", "订单状态", "订单类型"]:
+            if _c not in _d.columns:
+                _d[_c] = None
+        return _d[["订单号", "实体", "平台", "仓库", "站点", "sku", "数量", "下单时间", "订单状态", "订单类型"]]
+
+    _az_detail = _std_detail(total_last30d_amazon_order_df, {
+        "amazon-order-id": "订单号", "sku": "sku", "quantity": "数量",
+        "purchase-date-local": "下单时间", "order-status": "订单状态"})
+    _se_detail = _std_detail(total_last30d_se_a_order_df, {})   # 已是标准 10 列
+    _ot_detail = _std_detail(total_last30d_other_order_df, {})  # 聚合前含 订单号/下单时间/订单状态
+    all_order_detail_df = pd.concat([_az_detail, _se_detail, _ot_detail], ignore_index=True)
+    all_order_detail_df["数量"] = pd.to_numeric(all_order_detail_df["数量"], errors="coerce")
+    all_order_detail_df = all_order_detail_df[all_order_detail_df["数量"].notna()]
+    all_order_detail_df.to_csv(os.path.join(tmp_dir, "all_order_detail_df.csv"), index=False)
+    print(f"【全渠道订单明细中间产物】{len(all_order_detail_df)} 行 → all_order_detail_df.csv"
+          f"（亚马逊 {len(_az_detail)} / 东南亚 {len(_se_detail)} / 其他 {len(_ot_detail)}）")
 
     #汇总所有销量表
     total_sku_sale_df = pd.concat([amazon_sale_df,se_a_sku_sale_df,other_sku_sale_df]).copy()#连接亚马逊和东南亚销量表

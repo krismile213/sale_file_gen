@@ -388,8 +388,8 @@ def analyse(period, master, sales, y, asins):
 
 # ----------------------------------------------------------------- 写入
 
-def apply_changes(rows, period, rename=True):
-    p = PM.find_path()
+def apply_changes(rows, period, rename=True, product_path=None):
+    p = product_path or PM.find_path()
     bak = p + f".bak_rating_{datetime.now():%m%d_%H%M}"
     shutil.copy2(p, bak)
     from openpyxl import load_workbook
@@ -527,17 +527,47 @@ def dump_xlsx(rows, path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--period", default=None, help="基准月，如 202610（默认取最新周期）")
+    ap.add_argument("--product", default=None, help="指定商品资料路径（测试用；默认读 PM.find_path() 的主表）")
     ap.add_argument("--apply", action="store_true", help="真正写回商品资料.xlsx")
     ap.add_argument("--no-rename", action="store_true", help="不改销量得分列名的月份前缀")
     ap.add_argument("--out", default=None)
     ap.add_argument("--xlsx", default=None)
     args = ap.parse_args()
 
+    product_path = os.path.abspath(args.product) if args.product else PM.find_path()
+
     period = args.period or latest_period()
     if not period:
         print("[!] 找不到任何月销表")
         return 2
-    master = PM.load(force=True)
+    if args.product:
+        # 测试路径：用 openpyxl 直接读指定表，绕过 PM 的固定候选路径
+        from openpyxl import load_workbook as _lw
+        _wb = _lw(product_path, read_only=True, data_only=True)
+        _ws = _wb["商品资料"] if "商品资料" in _wb.sheetnames else _wb[_wb.sheetnames[0]]
+        _hdr = [c for c in next(_ws.iter_rows(min_row=2, max_row=2, max_col=30, values_only=True))]
+        _idx = {}
+        for _j, _h in enumerate(_hdr):
+            if isinstance(_h, str) and _h not in _idx:
+                _idx[_h.strip()] = _j
+        master = {}
+        for _row in _ws.iter_rows(min_row=3, values_only=True):
+            if not _row or not _row[0]:
+                continue
+            _sku = str(_row[0]).strip()
+            if not _sku:
+                continue
+            def _g(k):
+                _i = _idx.get(k)
+                return _row[_i] if _i is not None and _i < len(_row) else None
+            # 「销量得分」列名带月份前缀（如「10月销量得分」），按包含匹配
+            _score = next((_row[_i] for _i, _h in enumerate(_hdr)
+                           if isinstance(_h, str) and "销量得分" in _h and _i < len(_row)), None)
+            master[_sku] = {"score": _score, "type": _g("类型"), "name_cn": _g("中文品名"),
+                            "asin": _g("ASIN"), "model": _g("型号"), "brand": _g("品牌")}
+        _wb.close()
+    else:
+        master = PM.load(force=True)
     if not master:
         print("[!] 读不到商品资料")
         return 2
@@ -549,7 +579,7 @@ def main():
     asins, bad = load_asins(snap)
 
     print(f"period = {period}   基准月 = {int(period[4:6])} 月")
-    print(f"商品资料 = {PM.find_path()}  ({len(master)} SKU)")
+    print(f"商品资料 = {product_path}  ({len(master)} SKU)")
     print(f"月销表   = {find_msx(period)}  ({len(sales)} SKU)")
     print(f"快照     = {snap}  ({len(asins)} 个 ASIN)")
     if bad:
@@ -564,7 +594,7 @@ def main():
         print(f"已导出 {args.xlsx}")
 
     if args.apply:
-        n, per, bak = apply_changes(rows, period, rename=not args.no_rename)
+        n, per, bak = apply_changes(rows, period, rename=not args.no_rename, product_path=product_path)
         print(f"\n[写入] {n} 格  {per}")
         print(f"       备份 {os.path.basename(bak)}")
     else:

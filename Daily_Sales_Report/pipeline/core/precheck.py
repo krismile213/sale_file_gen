@@ -104,7 +104,10 @@ def _prev_day(day):
             if not os.path.isdir(sd):
                 continue
             for d in os.listdir(sd):
-                if re.match(r"^\d{8}$", d) and d < day:
+                # 只认有 csv/txt 的真快照（月销管线也在 快照日期/ 下建纯 xlsx 目录，
+                # 例如 202611/快照日期/20261201/ —— 拿它当"上一个快照"会误报全部报告消失）
+                if re.match(r"^\d{8}$", d) and d < day and \
+                        C._has_text_report(os.path.join(sd, d)):
                     cands.append((d, per))
     if not cands:
         return None, None
@@ -260,8 +263,13 @@ def _read_table(path):
     return head, body
 
 
-def _order_sku_set(path):
-    """订单报告里的 SKU 集（列名 `sku`）；非亚马逊报告（美客多等）无此列 → 空集。"""
+def _order_sku_set(path, expect_channel=None):
+    """订单报告里的 SKU 集（列名 `sku`）；非亚马逊报告（美客多等）无此列 → 空集。
+
+    expect_channel 非空时先按 sales-channel 逐行切出本店渠道行再取 SKU —— 与 runner
+    的 allow_mixed_channel 口径一致：interflow 账号混 ae/sa/co.uk 三站点，整份算 SKU
+    会把别家渠道的 SKU 算进来（重合率被稀释到 15%），实际入库只取本店渠道。
+    """
     head, body = _read_table(path)
     if not head or not body:
         return set()
@@ -270,8 +278,15 @@ def _order_sku_set(path):
         i = low.index("sku")
     except ValueError:
         return set()
+    ci = low.index("sales-channel") if expect_channel and "sales-channel" in low else None
+    own = set(expect_channel or ())
     out = set()
     for r in body:
+        if ci is not None:
+            ch = str(r[ci]).strip() if len(r) > ci else ""
+            # 与 runner.screen_channels 一致：空渠道/本店渠道/Non-Amazon* 放行
+            if ch and ch not in own and not ch.startswith("Non-Amazon"):
+                continue
         if len(r) > i:
             v = r[i]
             v = str(v).strip() if v is not None else ""
@@ -353,7 +368,10 @@ def sales_sku_overlap(snap_dir, day, workbooks, min_rate=SKU_MIN_RATE):
             rp = _resolve(snap_dir, day, sc.get("report"))
             if not rp:
                 continue                   # 缺报告归 ① 管，这里不重复报
-            rep = _order_sku_set(rp)
+            # allow_mixed_channel 的混渠道报告：先按 expect_channel 切出本店行再取 SKU，
+            # 与 runner 实际入库口径一致（2026-11-25 interflow 英国混 ae/sa/co.uk）
+            _ch = sc.get("expect_channel") if sc.get("allow_mixed_channel") else None
+            rep = _order_sku_set(rp, expect_channel=_ch)
             if not rep:
                 continue                   # 无 sku 列（美客多/PDF 类）→ 不适用
             n_checked += 1
@@ -540,6 +558,21 @@ def check(day=None, snap_dir=None):
         res["mislabel"] = []
         res["mislabel_err"] = 0
         res["mislabel_run_err"] = repr(e)
+    # ---- ⑬ EMAG 分段订单报告未并入主文件 ----
+    # 2026-11-20 补：分段报告带 `_未并入_`/`_已并入_` 等前缀时，旧 find_parts 认不出，
+    # 体检只看主文件在不在 → 漏了 24 单也全程绿灯。这里复用 merge_emag_orders 的
+    # 单一真源判定，发现「分段含主文件没有的单」就报未并入；实际合并由 run.py
+    # 的 _ensure_emag 在体检前完成，正常跑到这里应为 need=False。
+    try:
+        _tools = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "tools")
+        if _tools not in sys.path:
+            sys.path.insert(0, _tools)
+        import merge_emag_orders as ME
+        res["emag_unmerged"] = ME.check_unmerged(snap_dir, day[:6])
+    except Exception as e:
+        res["emag_unmerged"] = None
+        res["emag_unmerged_err"] = repr(e)
     # ---- ⑩ 销售报告 SKU 归属（渠道闸的盲区：同名渠道被两个账号共用）----
     try:
         res["sku_ov"], res["sku_ov_n"] = sales_sku_overlap(snap_dir, day, C.WORKBOOKS)
@@ -702,6 +735,23 @@ def render(res, quiet=False):
         import report_coverage as RC
         a(RC.render_channels(res.get("mislabel") or []))
 
+    # ⑬ EMAG 分段报告未并入
+    if res.get("emag_unmerged_err"):
+        a(f"⑬ EMAG 分段订单报告：!! 检查失败 {res['emag_unmerged_err']}")
+    else:
+        eu = res.get("emag_unmerged")
+        if not eu:
+            a("⑬ EMAG 分段订单报告：✅ 无分段文件（或无需并入）")
+        elif not eu["need"]:
+            a(f"⑬ EMAG 分段订单报告：✅ 已并入主文件 {eu['target']}"
+              f"（发现 {len(eu['parts'])} 份分段：{'、'.join(eu['parts'])}）")
+        else:
+            a(f"⑬ ⚠ EMAG 分段订单报告：{len(eu['parts'])} 份分段未并入主文件，"
+              f"主文件缺 {eu['extra']} 单 —— {eu['why']}")
+            a(f"      分段：{'、'.join(eu['parts'])} → {eu['target']}")
+            a("      修法：python pipeline/tools/merge_emag_orders.py <快照日> --apply"
+              "（run.py 会在体检前自动合并；此处仍报说明自动合并失败，检查文件名是否被改坏）")
+
     # ⑩ 销售报告 SKU 归属
     if res.get("sku_ov_run_err"):
         a("⑩ 销售报告 SKU 归属：!! 检查失败 " + res["sku_ov_run_err"])
@@ -772,6 +822,11 @@ def render(res, quiet=False):
         a(f">>> 结论：⚠ 可以跑。有 {res['coverage_err']} 份订单报告缺月初/月末时段"
           f"（date range 按本地时间设的）—— 日销簿已导入的不受影响；"
           f"但**拿该报告重建月度汇总会少这段**，下次导数请按 UTC 设或前后各多导一天。")
+    elif (res.get("emag_unmerged") or {}).get("need"):
+        eu = res["emag_unmerged"]
+        a(f">>> 结论：⚠ 可以跑，但 EMAG 有 {eu['extra']} 单在分段报告里没并入主文件"
+          f"（⑬）—— 罗马尼亚站当日销量会少算这批。"
+          f"跑批前请用 merge_emag_orders.py --apply 合并（run.py 正常会自动合并）。")
     elif res.get("locked"):
         a(f">>> 结论：⚠ 可以跑，但有 {len(res['locked'])} 本工作簿被占用会被跳过 —— 建议先关掉 WPS/Excel 再跑。")
     else:

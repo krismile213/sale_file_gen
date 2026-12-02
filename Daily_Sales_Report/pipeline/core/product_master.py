@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """product_master.py —— 商品资料（属性主数据）读取与映射
 
-数据源：`sale_file_gen/商品资料.xlsx` → sheet「商品资料」（r2 表头，r3 起 652 行）
+数据源（2026-12-01 起）：优先 `sale_file_gen/商品信息/商品资料.xlsx`（人工版，用户每周更新）
+→ 兜底 `sale_file_gen/商品资料.xlsx`（旧版）。均读 sheet「商品资料」（r2 表头，r3 起）。
 
 用户口径（2026-11-07，写在资料 r1 里，原文照录）：
     A: 1 个月销量 500 套及以上
@@ -35,12 +36,19 @@ _SUFFIX_RE = re.compile(r"(?<=[0-9A-Za-z])[A-Z]{1,2}$")
 
 
 def _candidate_paths():
-    """商品资料.xlsx 的可能位置（按优先级）"""
+    """商品资料.xlsx 的可能位置（按优先级）。
+
+    2026-12-01 定：用户每周把人工最新版放到 `sale_file_gen/商品信息/商品资料.xlsx`，
+    它作权威源；旧 `sale_file_gen/商品资料.xlsx` 降级为兜底（新文件缺失时才用）。
+    """
     here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    # here = ...\Daily_Sales_Report ; 资料在上级 sale_file_gen\
+    # here = ...\Daily_Sales_Report ; sale = ...\sale_file_gen
+    sale = os.path.dirname(here)
     return [
-        os.path.join(os.path.dirname(here), "商品资料.xlsx"),
+        os.path.join(sale, "商品信息", "商品资料.xlsx"),   # 人工版（每周更新，权威）
+        os.path.join(sale, "商品资料.xlsx"),              # 旧版兜底
         os.path.join(here, "商品资料.xlsx"),
+        r"C:\Users\dell\Desktop\work-main\sale_file_gen\商品信息\商品资料.xlsx",
         r"C:\Users\dell\Desktop\work-main\sale_file_gen\商品资料.xlsx",
     ]
 

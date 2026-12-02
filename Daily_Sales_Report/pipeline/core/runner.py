@@ -982,7 +982,7 @@ def screen_sku_overlap(body, sku_idx, stock_skus, book, report_path, min_rate=0.
 
 
 def append_sales(ws, report_path, sep="\t", key=None, expect_channel=None, book=None,
-                 stock_skus=None, allow_mixed=False, col_alias=None):
+                 stock_skus=None, allow_mixed=False, col_alias=None, sku_gate_min=0.6):
     hdr = _header_row(ws)
     headers = {str(c.value).strip(): c.column for c in ws[hdr] if c.value is not None}
     oid_col = (headers.get(key) if key else None) \
@@ -1075,7 +1075,8 @@ def append_sales(ws, report_path, sep="\t", key=None, expect_channel=None, book=
                     unknown=cstat["unknown"], mislabel=True,
                     report=os.path.basename(report_path))
     # SKU 归属闸：渠道合法但账号不对（同名渠道不同卖家）—— 见 screen_sku_overlap
-    body, sstat = screen_sku_overlap(body, rep_idx.get("sku"), stock_skus, book, report_path)
+    body, sstat = screen_sku_overlap(body, rep_idx.get("sku"), stock_skus, book, report_path,
+                                     min_rate=sku_gate_min)
     if sstat:
         return dict(sheet=ws.title, total=sstat["total"], appended=0,
                     blocked=n_blocked, foreign=0, unknown=0, mislabel=True,
@@ -2312,7 +2313,15 @@ def _anchor_skip_why(skipped, sheet_missing):
 
 
 def process(wb_cfg, dry=False, snap_dir=None, snap_day="20261006", snap_date="2026-10-06",
-            status_fix=True):
+            status_fix=True, ship_only=False):
+    """ship_only=True（2026-11-13 新增，`run.py --ship-only`）：**只刷新货件列**。
+
+    跳过：读库存/销售报告、append_sales、取消单回写、锚点滚动。
+    保留：补行（上市三态的库存/销量证据都取自簿内 sheet，不依赖当天报告）、
+          状态回刷、货件列匹配、站点补行、月汇总、结构维护。
+    产物与全批跑出来的货件列**完全同一套代码**（同一个 apply_shipments），只是不碰
+    库存/销量列 —— 目的是让用户「导完货件就能先看货件」，不必等整批。
+    """
     f = wb_cfg["file"]
     print(f"\n==== {f} ====")
     if wb_cfg.get("skip"):
@@ -2320,6 +2329,8 @@ def process(wb_cfg, dry=False, snap_dir=None, snap_day="20261006", snap_date="20
         return dict(file=f, hard=[], soft=[], skipped=True)
     path = os.path.join(C.WORK_DIR, f)
     fmt = dict(d=snap_day, d4=snap_day[4:], m=C.ORDER_MONTH)
+    if ship_only:
+        print("    [ship-only] 只刷货件列：不读报告、不动库存/销量列")
 
     # 读报告（缺文件 → 跳过该项，不中断整批）
     stock_plans, sales_plans = [], []
@@ -2327,7 +2338,7 @@ def process(wb_cfg, dry=False, snap_dir=None, snap_day="20261006", snap_date="20
     stock_sheet_missing = []    # 记录"工作簿里没有这个 sheet"的库存项（config 与簿不符）
     sales_missing = []          # 记录"缺报告"的销售 sheet（当日销售不会更新）
     sales_stats = []            # append_sales 的返回（含 mislabel 整份错位标记）
-    for s in wb_cfg["stocks"]:
+    for s in ([] if ship_only else wb_cfg["stocks"]):
         # report 可以是单个模板，也可以是候选列表（按顺序取第一个存在的）：
         # 亚马逊有的报告下载名不带日期（如 欧洲多国库存.csv），有的带（需用户改名）
         tmpls = s["report"] if isinstance(s["report"], list) else [s["report"]]
@@ -2392,7 +2403,7 @@ def process(wb_cfg, dry=False, snap_dir=None, snap_day="20261006", snap_date="20
     scfg = wb_cfg.get("sales") or []
     if isinstance(scfg, dict):
         scfg = [scfg]
-    for sc in scfg:
+    for sc in ([] if ship_only else scfg):
         # report 支持候选列表（与 stocks 一致）：亚马逊后台同一报告的下改名会漂移
         # （如欧盟站点订单报告 10-13「亚马逊欧洲站点」→ 10-14「亚马逊欧盟站点」），
         # 按顺序取第一个存在的，避免改名导致销售 append 被静默跳过。
@@ -2405,6 +2416,24 @@ def process(wb_cfg, dry=False, snap_dir=None, snap_day="20261006", snap_date="20
             sales_missing.append(sc["sheet"])
 
     if dry:
+        if ship_only:
+            # 货件只刷的预演不打开工作簿（打开 12MB+ 簿只为看一眼太贵）：
+            # 只报「本簿名下有几票、几件」，明细列位留给实跑输出。
+            try:
+                import shipments as Sh
+                _ships = [x for x in Sh.load_shipments(C.SHIP_DIR)
+                          if x.get("book") == f and x.get("book") != Sh.SKIP]
+                _n_arr = sum(1 for x in _ships if x.get("arrived"))
+                print(f"    [dry·ship-only] 本簿 {len(_ships)} 票（其中已到货 {_n_arr}）"
+                      f"合计 {sum(x.get('total') or 0 for x in _ships)} 件 → 将匹配进分析表货件列")
+                for x in _ships[:12]:
+                    print(f"      · {x['id']} {x['wh']} {x.get('total')}件 → {x.get('sheet')}"
+                          f"{' [到货]' if x.get('arrived') else ''}")
+                if len(_ships) > 12:
+                    print(f"      · … 另 {len(_ships) - 12} 票")
+            except Exception as e:
+                print(f"    [dry·ship-only] 预览失败 {e!r}")
+            return dict(file=f, hard=[], soft=[], dry=True)
         for s, data, order in stock_plans:
             if s["kind"] == "multi":
                 print(f"    [dry] 将整块重贴: {s['sheet']} ← {len(data[1])} 行")
@@ -2437,7 +2466,7 @@ def process(wb_cfg, dry=False, snap_dir=None, snap_day="20261006", snap_date="20
                 print(f"    [dry] 锚点不滚动（{why}，避免下载日期虚报）")
         return dict(file=f, hard=[], soft=[], dry=True)
 
-    if not stock_plans and not sales_plans:
+    if not ship_only and not stock_plans and not sales_plans:
         # 全部条目都标了 optional（新接入站点，报告还没下载，如 2026-11-06 的 Interflowd英国）：
         # 不算硬伤，照常往下走 —— 货件列/月汇总/结构维护都还要跑，只是库存销量今日不更新。
         _items = list(wb_cfg.get("stocks") or [])
@@ -2520,7 +2549,8 @@ def process(wb_cfg, dry=False, snap_dir=None, snap_day="20261006", snap_date="20
                                  expect_channel=sc.get("expect_channel"), book=f,
                                  stock_skus=stock_sku_set,
                                  allow_mixed=bool(sc.get("allow_mixed_channel")),
-                                 col_alias=sc.get("col_alias"))
+                                 col_alias=sc.get("col_alias"),
+                                 sku_gate_min=float(sc.get("sku_gate_min", 0.6)))
             if r:
                 sales_stats.append(r)
         else:
@@ -2531,7 +2561,7 @@ def process(wb_cfg, dry=False, snap_dir=None, snap_day="20261006", snap_date="20
     # 不增删行、不动公式），日销列随之回落；月列冻结仍只在换月封存时做
     # （month_rollover → status_sync.fix_workbook）。失败只提示不炸簿：月末封存前
     # status_sync 还有全量兜底，最坏=当月虚高照旧（与 2026-11-03 前行为一致）。
-    if status_fix:
+    if status_fix and not ship_only:
         try:
             import status_sync as SS
             _rep_f, _nrep = SS.load_reports(
@@ -2572,7 +2602,7 @@ def process(wb_cfg, dry=False, snap_dir=None, snap_day="20261006", snap_date="20
     # 锚点滚动（"组合跟着更新"）：模拟透视件的下载日期格 → 快照日
     # 仅在该簿**全部**库存报告都入库时滚动；有缺失就不动（锚点=下载日期，
     # 部分 sheet 只有旧数据时把共享日期滚到新快照日 = 虚报库存新鲜度）。
-    if f in C.ANCHORS:
+    if not ship_only and f in C.ANCHORS:
         if stock_plans and not stock_skipped and not stock_sheet_missing:
             for sn, coord in C.ANCHORS[f]:
                 if sn in wb.sheetnames:
@@ -2661,7 +2691,8 @@ def process(wb_cfg, dry=False, snap_dir=None, snap_day="20261006", snap_date="20
     return dict(file=f, hard=hard, soft=soft)
 
 
-def _run_one(wb_cfg, dry, snap_dir, snap_day, snap_date, work_dir=None, status_fix=True):
+def _run_one(wb_cfg, dry, snap_dir, snap_day, snap_date, work_dir=None, status_fix=True,
+             ship_only=False):
     """并行调度单元：把子进程 stdout 原样带回主进程打印；异常不炸整批（与串行容错一致）。
     work_dir 仅供测试沙箱覆盖（bench_run.py 用），生产不传。
     返回 (簿名, 输出文本, 异常dict) —— 异常dict 供 main() 做「今日异常汇总」与退出码。"""
@@ -2674,7 +2705,7 @@ def _run_one(wb_cfg, dry, snap_dir, snap_day, snap_date, work_dir=None, status_f
         with contextlib.redirect_stdout(buf):
             iss = process(wb_cfg, dry=dry, snap_dir=snap_dir,
                           snap_day=snap_day, snap_date=snap_date,
-                          status_fix=status_fix) or iss
+                          status_fix=status_fix, ship_only=ship_only) or iss
     except Exception as e:
         print(f"    [ERROR] {wb_cfg['file']}: {e!r}", file=buf)
         traceback.print_exc(file=buf)
@@ -2694,6 +2725,9 @@ def main():
     ap.add_argument("--no-status-fix", action="store_true",
                     help="跳过日常取消单回写（2026-11-04 默认开：append_sales 后用当天报告"
                          "终态把 Cancelled 回写进明细状态+qty，日销列自动回落）")
+    ap.add_argument("--ship-only", action="store_true",
+                    help="只刷新货件列（2026-11-13）：不读库存/销售报告、不写库存销量列，"
+                         "只做货件匹配+补行+状态回刷+月汇总+结构维护。给「导完货件先检查」用")
     args = ap.parse_args()
     if args.snap:
         snap_dir = os.path.normpath(args.snap)
@@ -2710,11 +2744,14 @@ def main():
     jobs = max(1, args.jobs)
     work_dir = os.environ.get("DSR_WORK_DIR") or None
     status_fix = not args.no_status_fix
+    ship_only = args.ship_only
     results = []
+    if ship_only:
+        print("===== 模式: 只刷货件列（--ship-only，库存/销量列不动） =====")
     if jobs == 1 or len(cfgs) <= 1:
         for wb_cfg in cfgs:
             _f, out, iss = _run_one(wb_cfg, args.dry_run, snap_dir, snap_day, snap_date,
-                                    work_dir, status_fix)
+                                    work_dir, status_fix, ship_only)
             print(out, end="")
             results.append(iss)
     else:
@@ -2722,7 +2759,7 @@ def main():
         from functools import partial
         fn = partial(_run_one, dry=args.dry_run, snap_dir=snap_dir,
                      snap_day=snap_day, snap_date=snap_date, work_dir=work_dir,
-                     status_fix=status_fix)
+                     status_fix=status_fix, ship_only=ship_only)
         print(f"===== 并行度: {jobs}（{len(cfgs)} 本簿，多进程） =====")
         with ProcessPoolExecutor(max_workers=jobs) as ex:
             for _f, out, iss in ex.map(fn, cfgs):

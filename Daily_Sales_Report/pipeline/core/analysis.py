@@ -217,6 +217,21 @@ def brand_from_master(sku):
     return ""
 
 
+def model_from_master(sku):
+    """从商品资料「型号」取型号（权威）。2026-12-01 补：
+    补行时 B 列原写库存报告 product-name（商品名，如 "Ibywind for Xiaomi 18 Pro 5G
+    Screen Protector..."），实际需求是绑商品资料的型号（"Xiaomi 18 Pro 5G"）。
+    查不到返回空，调用方回退商品名。"""
+    try:
+        import product_master as _pm
+        m = (_pm.attrs(sku) or {}).get("model")
+        if m and str(m).strip():
+            return str(m).strip()
+    except Exception:
+        pass
+    return ""
+
+
 def _row_width(ws, r, maxc):
     """某行实际有多少列「有内容或样式」。"""
     n = 0
@@ -328,8 +343,9 @@ def append_sku_rows_auto(ws, new_skus, name_map=None, clear_range=None, state_ma
 
     · 克隆**列最完整的那一行**（pick_template_row，不是死认末行）→ 保证新行带齐
       AD/AE/AF/AG、日销列、月度汇总区；公式平移 / 文本属性照抄 / 货件列清空
-    · A=SKU，B=品名（name_map），品牌列=商品资料品牌→brand_of(品名)（都取不到则清空，
-      不再继承模板行的品牌）
+    · A=SKU，B=型号：优先商品资料「型号」(model_from_master)，取不到才回退品名
+      （name_map，库存报告 product-name）；品牌列=商品资料品牌→brand_of(品名)
+      （都取不到则清空，不再继承模板行的品牌）
     · state_map={sku: "在售"/"在途"/"未上架"} → 覆盖 D 列状态
       （clone_row 会照抄模板行，必须显式改）
     · 条件格式范围末行自动跟随（grow_cf_last_row）
@@ -350,7 +366,9 @@ def append_sku_rows_auto(ws, new_skus, name_map=None, clear_range=None, state_ma
         clone_row(ws, src, last, clear_range=clear_range)
         ws.cell(last, 1).value = sku
         nm = (name_map or {}).get(sku)
-        ws.cell(last, 2).value = nm if nm else None
+        # 型号列：优先商品资料「型号」，取不到才回退库存报告商品名
+        model = model_from_master(sku)
+        ws.cell(last, 2).value = model or nm or None
         if state_map and sku in state_map:
             # D=状态。clone_row 已把末行状态抄过来，这里按 listing 实况覆盖
             ws.cell(last, 4).value = state_map[sku]

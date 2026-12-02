@@ -348,6 +348,11 @@ def int_target_of(wh):
         return BOOK_INT_SA, "沙特-每日库存分析表"
     if is_uk_wh(w):
         return BOOK_INT_UK, "英国-每日库存分析表"
+    # XYY4 = 加拿大仓（2026-11-17 用户确认，FBA19XGNLSFG 单票实证；前缀表未收录，
+    # 不敢把整个 XYY* 判成加拿大，故精确码强判——否则兜底成"美国"，
+    # 同 2026-11-06 EMA5 事故：在途算错簿永远消不掉）。
+    if w == "XYY4":
+        return BOOK_INT_NA, "加拿大-每日库存分析表"
     return BOOK_INT_NA, "美国-每日库存分析表"
 
 

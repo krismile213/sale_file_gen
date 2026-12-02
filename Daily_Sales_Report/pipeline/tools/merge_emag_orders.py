@@ -82,16 +82,36 @@ def find_parts(snap, period):
       EMAG全站点202610订单报告(1).xlsx    ← 浏览器重名自动加 (1)
       EMAG全站点202610订单报告（1）.xlsx  ← 中文括号
       EMAG全站点202610订单报告-2.xlsx / _2 / " 2"
+    另兼容「状态前缀 + 日期后缀」的人工命名（2026-11-20 补，体检盲点）：
+      _未并入_EMAG订单报告1_20261120.xlsx
+      _未并入_EMAG订单报告2_20261120.xlsx
+      _已并入_订单报告1_20261118.xlsx
+    前缀 `_未并入_` / `_已并入_` 是用户手工标的处理状态，不是合并判据；是否
+    重写主文件一律由 `_need_merge`（分段里有没有主文件缺的单）决定，天然幂等。
+    带 8 位日期后缀时校验月份 == period，避免混入别的月。
     不匹配主文件 `EMAG全站点{period}订单报告.xlsx`（无数字）。
     """
     out = []
     if not os.path.isdir(snap):
         return out
-    pat = re.compile(r"^EMAG全站点%s订单报告[\s\-_（(]*(\d+)[\s）)]*\.xlsx$" % period)
+    pat_std = re.compile(r"^EMAG全站点%s订单报告[\s\-_（(]*(\d+)[\s）)]*\.xlsx$" % period)
+    pat_pre = re.compile(
+        r"^_(?:未并入|已并入)_(?:EMAG)?(?:全站点\d{6})?订单报告"
+        r"[\s\-_（(]*(\d+)[\s）)]*(?:_\d{8})?\.xlsx$")
     for f in sorted(os.listdir(snap)):
-        mm = pat.match(f)
+        n = None
+        mm = pat_std.match(f)
         if mm:
-            out.append((int(mm.group(1)), os.path.join(snap, f)))
+            n = int(mm.group(1))
+        else:
+            mm = pat_pre.match(f)
+            if mm:
+                dm = re.search(r"_(\d{8})\.xlsx$", f)
+                if dm and dm.group(1)[:6] != period:
+                    continue
+                n = int(mm.group(1))
+        if n is not None:
+            out.append((n, os.path.join(snap, f)))
     out.sort()
     return out
 
@@ -183,9 +203,20 @@ def merge_day(snap, period, apply=True, quiet=False):
     for n, p in parts:
         say("     %d) %s" % (n, os.path.basename(p)))
 
-    base_hdr, _ = read_xlsx(parts[0][1])
-    if KEY not in base_hdr:
+    # 基准表头优先取主文件（最终写入目标，恒为标准中文 32 列）；
+    # 主文件不存在时退回 parts[0] 并映射英文表头。
+    # 不能用「KEY 在不在 parts[0] 表头」判断是否映射——eMAG 混合表头里
+    # 「订单编号」恰好是中文，会跳过整表映射，导致 Order date 未被译成
+    # 订单日期，随后 base_hdr.index(DATE) 抛 ValueError（2026-11-25 实测）。
+    if os.path.exists(target):
+        base_hdr, _ = read_xlsx(target)
         base_hdr = [EN2CN.get(h, h) for h in base_hdr]
+    else:
+        base_hdr, _ = read_xlsx(parts[0][1])
+        base_hdr = [EN2CN.get(h, h) for h in base_hdr]
+    if KEY not in base_hdr or DATE not in base_hdr:
+        return dict(ok=False, reason="基准表头缺关键列(订单编号/订单日期)", target=target,
+                    rows=0, parts=parts, stats=[], gaps=[])
 
     merged, stats = {}, []
     for n, p in parts:
@@ -260,6 +291,35 @@ def merge_day(snap, period, apply=True, quiet=False):
         say("     → 已生成 %s（原件保留）" % os.path.basename(target))
     return dict(ok=True, reason=why, target=target, rows=len(rows),
                 parts=parts, stats=stats, gaps=gaps)
+
+
+def check_unmerged(snap, period):
+    """只读诊断：快照里是否存在「分段报告含主文件没有的订单」（=未并入）。
+
+    给体检用（2026-11-20 补）。与 merge_day 共用 find_parts / _need_merge /
+    order_ids —— 单一真源，体检和实际合并永不打架。
+    返回 dict(parts=[文件名], need=bool, extra=主文件缺的单数, why=文本)；
+    没有分段时返回 None。不改任何文件、无需 openpyxl 写盘。
+    """
+    parts = find_parts(snap, period)
+    if not parts:
+        return None
+    target = os.path.join(snap, "EMAG全站点%s订单报告.xlsx" % period)
+    need, why = _need_merge(target, parts)
+    extra = 0
+    if need and os.path.isfile(target):
+        base = order_ids(target)
+        if base is not None:
+            extra_set = set()
+            for _, p in parts:
+                s = order_ids(p)
+                if s:
+                    extra_set |= (s - base)
+            extra = len(extra_set)
+    elif need and not os.path.isfile(target):
+        extra = sum(len(order_ids(p) or set()) for _, p in parts)
+    return dict(parts=[os.path.basename(p) for _, p in parts], need=need,
+                extra=extra, why=why, target=os.path.basename(target))
 
 
 def main():

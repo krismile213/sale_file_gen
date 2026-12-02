@@ -66,6 +66,23 @@ def _report_count(d):
     return n
 
 
+def _has_text_report(d):
+    """目录里至少有一个 .csv/.txt —— 日销快照的报告本体只能是这两种之一。
+
+    2026-11-26 实测：`202611/快照日期/20261201/` 是**月销管线**的产物（月销售总表 + 三张
+    销量表，4 个 xlsx、零个 csv/txt），目录名的日期比真快照 20261125 大，旧逻辑直接把它
+    选成「最新快照」→ 41 份报告全缺，当天日销批体检 ① 必红、整批停摆。
+    纯 xlsx 目录一律不参与快照竞选；真需要指定就显式 `--snap`。
+    """
+    try:
+        for f in os.listdir(d):
+            if os.path.isfile(os.path.join(d, f)) and f.lower().endswith((".csv", ".txt")):
+                return True
+    except OSError:
+        pass
+    return False
+
+
 def _discover_latest():
     """扫 SNAP_BASE/{YYYYMM}/快照日期/{YYYYMMDD}，取**日期最大**的 (period, day)。
 
@@ -90,7 +107,11 @@ def _discover_latest():
             for d in os.listdir(sd):
                 if not re.match(r"^\d{8}$", d):
                     continue
-                key = (d, _report_count(os.path.join(sd, d)), per)
+                full = os.path.join(sd, d)
+                # 没有 csv/txt 的目录不是日销快照（月销管线也把产物写在 快照日期/ 下）
+                if not _has_text_report(full):
+                    continue
+                key = (d, _report_count(full), per)
                 if best_key is None or key > best_key:
                     best_key = key
                     best = (per, d)
@@ -110,22 +131,36 @@ BACKUP_DIR = os.path.join(DSR, ".workbuddy", "backup_20261008")
 SHIP_DIR = os.path.join(SNAP_BASE, CURRENT_PERIOD, "货件")
 
 
+def _snap_days(base):
+    """某周期 `快照日期/` 下真正的快照日（必须有 .csv/.txt），升序。
+
+    2026-11-26 加：`202611/快照日期/20261201/` 是月销管线的产物（4 个 xlsx、零报告），
+    目录名日期最大，旧 latest_snapshot() 直接 sorted()[-1] 就选中它 → 缺货表在空目录上跑，
+    全站「无数据」却不报错。`_discover_latest()` 早已用 `_has_text_report` 过滤，这里必须同步，
+    否则两条入口口径不一致（_LATEST_DAY 对、latest_snapshot() 错）。
+    """
+    if not os.path.isdir(base):
+        return None
+    return sorted(x for x in os.listdir(base)
+                  if re.match(r"^\d{8}$", x)
+                  and _has_text_report(os.path.join(base, x)))
+
+
 def latest_snapshot(period=None):
-    """返回 (最新快照目录, 8位日期字符串)；指定周期无快照目录则退回全局最新。"""
+    """返回 (最新快照目录, 8位日期字符串)；指定周期无**真快照**则退回全局最新。"""
     base = os.path.join(SNAP_BASE, period or CURRENT_PERIOD, "快照日期")
-    if os.path.isdir(base):
-        ds = sorted(x for x in os.listdir(base) if re.match(r"^\d{8}$", x))
-        if ds:
-            return os.path.join(base, ds[-1]), ds[-1]
+    ds = _snap_days(base)
+    if ds:
+        return os.path.join(base, ds[-1]), ds[-1]
+    if _LATEST:
+        return os.path.join(SNAP_BASE, _LATEST[0], "快照日期", _LATEST[1]), _LATEST[1]
     return SNAP, _LATEST_DAY
 
 
 def prev_snapshot(day, period=None):
     """返回比 day 更早的最近一个快照日（同周期内）；没有则返回 None。"""
-    base = os.path.join(SNAP_BASE, period or CURRENT_PERIOD, "快照日期")
-    if not os.path.isdir(base):
-        return None
-    ds = sorted(x for x in os.listdir(base) if re.match(r"^\d{8}$", x) and x < day)
+    ds = _snap_days(os.path.join(SNAP_BASE, period or CURRENT_PERIOD, "快照日期"))
+    ds = [x for x in (ds or []) if x < day]
     return ds[-1] if ds else None
 
 
@@ -263,6 +298,12 @@ ANCHORS = {
     "Interflowd澳大利亚库存销售表.xlsx":    [("在途库存", "C1"), ("可售库存", "B1")],
     "Interflowd阿联酋库存销售表.xlsx":      [("阿联酋可售库存", "B1"), ("阿联酋在途库存", "C1")],
     "Interflowd沙特库存销售表.xlsx":        [("沙特可售库存", "B1"), ("沙特在途库存", "C1")],
+    # 2026-11-26 补：11-06 新增此簿时漏登记 ANCHORS，导致「英国可售库存!B1」从建档起
+    # 一直冻在 2026-11-04 再没滚过。数据透视图英国!E1 引用它，于是
+    #   X 列「11月总销量」= SUMPRODUCT(日列 < E1 且 MONTH=11) → 只算到 11-03 → 恒为 0
+    #   T 列实时速度分母 DAY(E1-1)=3、V/W 可售天数一并失真。
+    # 两页日期格位置与沙特/阿联酋一致：可售页 B1、在途页 C1（A1 是 COUNTA 公式）。
+    "Interflowd英国库存销售表.xlsx":        [("英国可售库存", "B1"), ("英国在途库存", "C1")],
     # ↓ 北美系/欧盟系的各库存 sheet 不各自存日期，C1 是公式指向同一个手工静态日期格
     # （北美: 数据透视图!H5；欧盟: 数据透视表!B11）。因为是**共享格**，runner 只在
     # 该簿全部库存报告都入库时才滚动（见 runner 的 stock_skipped 判定），缺报告就不动。
@@ -516,10 +557,16 @@ WORKBOOKS = [
                  optional=True),
         ],
         records=[],
+        # 2026-11-25：interflow 账号同时开 ae/sa/co.uk 三站点，订单报告天然混三渠道
+        # （与阿联酋/沙特是同一份下载，订单号集合几乎完全相同）。按渠道逐行切分只取 co.uk，
+        # 不升级成"整份错位拒收"（否则 14 单英国真实销售永远进不来）。
+        # 英国簿库存只有 G599/G600/G601 三个 SKU，报告 co.uk 段有 G583/G600/G601/G604，
+        # 天然只有 50% 重合，sku_gate_min 下调到 0.2（同沙特）保留抓错能力。
         sales=dict(sheet="每日销售数据英国",
                    report=["interflow英国站点{m}订单报告.txt",
                            "interflow*英国*订单报告.txt"], sep="\t",
-                   expect_channel=["Amazon.co.uk"], optional=True),
+                   expect_channel=["Amazon.co.uk"], allow_mixed_channel=True,
+                   sku_gate_min=0.2, optional=True),
     ),
 
     # 美客多：库存明细 ← ML后台"库存总览(Resumen)"报告（Full仓状态，5个sheet取Resumen页），

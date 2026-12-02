@@ -8,6 +8,11 @@
   二级  库存 = 0 且 在途 > 0                      → 断货，补给在路上
   三级  库存 = 0 且在途 = 0                       → 断货且无补给，最紧急
 
+⚠️ 「可售天数」2026-11-26 起 = (可售+预留+**在途G**) ÷ 本月日均，
+   与日销表「在售在途可售天数」(AG) 同口径；只算现货会把在途货全报成一级（实测一级虚高 21%）。
+   `--stock-dos` 可回退成只看现货（日销表 AF 口径）。
+   调拨在途 H 不参与 —— 与 G 大面积同源，相加会双计。
+
 计划备货天数读 `Daily_Sales_Report/断货分析/备货天数.xlsx`（站点 → 天数，可随时改）。
 「+7」= 后勤周期（每周三进一次货）。
 
@@ -27,6 +32,8 @@
 import os
 import sys
 import math
+import time
+import csv
 import argparse
 from collections import Counter
 from datetime import date, datetime, timedelta
@@ -78,7 +85,7 @@ def grade(avail, inbound, dos, plan, lead=7):
         if dos is None or plan is None:
             return None, ""
         if dos + lead < plan:
-            return "一级", f"可售 {dos:.1f} 天 + {lead} < 计划 {plan} 天（差 {plan - dos - lead:.1f} 天）"
+            return "一级", f"可售(含在途) {dos:.1f} 天 + {lead} < 计划 {plan} 天（差 {plan - dos - lead:.1f} 天）"
         return None, ""
     if inbound is not None and inbound > 0:
         return "二级", f"库存 0，在途 {inbound} 件"
@@ -160,90 +167,73 @@ def oos_days(book_map, snap_day):
     可售天数就虚高，一级（可售天数+7 < 计划备货天数）会漏判 —— 而这恰恰是断货表
     最该抓住的场景。
 
-    找不到透视表的簿（澳大利亚/印度等 4 本没有该表）→ 缺货天数按 0，
-    公式退化为 当月累计 ÷ 已过天数，与该簿自身的日销表行为一致（它也没这列）。
+    2026-11-13 起改为复用 `oos_ledger.read_book_intervals()` 读，**顺手修掉一个老 bug**：
+    旧实现写的是 `if "透视" not in nm or "新品" in nm: continue`，把 sheet 名叫
+    「新品销售情况数据透视图」的四本簿（日本/印度/澳×2）整张跳过 → 这四本的
+    当月缺货天数恒为 0、日均被低估。表块几何由「实时速度」公式反解，只要簿里有
+    这张速度列就一定能找到缺货表，不再靠 sheet 名猜。
+
+    一本缺货起止表都读不到时 → 缺货天数按 0，公式退化为 当月累计 ÷ 已过天数。
     """
-    from openpyxl import load_workbook
+    from openpyxl import load_workbook          # noqa: F401  （保留：旧实现依赖）
     snap_dt = datetime.strptime(str(snap_day), "%Y%m%d").date()
+    try:
+        import oos_ledger as OL
+    except Exception as e:                                    # noqa: BLE001
+        print(f"[缺货天数] !! 缺货台账模块导入失败 {e!r}（缺货天数按 0）", flush=True)
+        return {}
 
     by_book = {}
     for (site, acct), bk in book_map.items():
         by_book.setdefault(bk, []).append((site, acct))
 
-    out, found_books, found_tbl = {}, 0, 0
-    seen_books = set()
+    out, found_books, found_rows = {}, 0, 0
+    skipped_alias = 0  # 2026-11-20：统计跳过的 amzn.gr 别名段（见下方注释）
     for bk, keys in by_book.items():
         p = os.path.join(C.WORK_DIR, bk)
         if not os.path.isfile(p):
             continue
-        try:
-            wb = load_workbook(p, read_only=True, data_only=True)
-        except Exception:
-            continue
-        got = {}
-        for ws in wb.worksheets:
-            nm = ws.title
-            # 「新品销售情况数据透视图」是另一回事（新品判定用），跳过
-            if "透视" not in nm or "新品" in nm:
-                continue
-            try:
-                rows = list(ws.iter_rows(min_row=1, max_row=60, max_col=12, values_only=True))
-            except Exception:
-                continue
-            hdr_i = start_j = None
-            for i, r in enumerate(rows):
-                for j, v in enumerate(r):
-                    if isinstance(v, str) and "缺货开始" in v:
-                        hdr_i, start_j = i, j
-                        break
-                if hdr_i is not None:
-                    break
-            if hdr_i is None:
-                continue
-            found_tbl += 1
-            # 表头：SKU 在开始列左边一列，结束列在右边一列，当月列往后找「当月」
-            hdr = rows[hdr_i]
-            end_j = start_j + 1
-            cur_j = None
-            for j, v in enumerate(hdr):
-                if isinstance(v, str) and v.strip() == "当月":
-                    cur_j = j
-                    break
-            if cur_j is None:
-                cur_j = start_j + 3            # 两本簿实测都是 开始/结束/上月/当月
-            sku_j = start_j - 1
-            for r in rows[hdr_i + 1:]:
-                if not r or sku_j >= len(r):
-                    continue
-                sku = r[sku_j]
-                if not isinstance(sku, str) or not sku.strip():
-                    continue
-                start = r[start_j] if start_j < len(r) else None
-                end = r[end_j] if end_j < len(r) else None
-                # openpyxl 读出来是 datetime，公式里是日期 → 统一成 date 再比
-                if isinstance(start, datetime):
-                    start = start.date()
-                if isinstance(end, datetime):
-                    end = end.date()
-                for v in (start, end):
-                    if v is not None and not isinstance(v, date):
-                        start = end = None
-                        break
-                d = _one_month_days(start, end, snap_dt)
-                if d:
-                    got[sku.strip()] = max(got.get(sku.strip(), 0), d)
-        wb.close()
-        if found_tbl and bk not in seen_books:
-            seen_books.add(bk)
+        ivs, blk = OL.read_book_intervals(p)
+        if blk:
             found_books += 1
-        if got:
-            for (site, acct) in keys:
-                for sku, d in got.items():
-                    out[(site, acct, _norm_sku(sku))] = d
+        for site, lst in ivs.items():
+            # 站点名先精确对（美国/加拿大/墨西哥/英国/欧洲/日本/印度/澳大利亚…），
+            # 对不上（如簿内写「澳洲」「墨西哥-美客多」）时退回该簿唯一的站点
+            tgts = [k for k in keys if k[0] == site] or (keys if len(keys) == 1 else [])
+            if not tgts:
+                continue
+            for sku, s0, e0 in lst:
+                # 2026-11-20 修复 amzn.gr 别名段串号：
+                # 日销表实时速度的减数用 `SUMIF(透视表!L:L, A7, ...)`，**精确匹配**
+                # 分析表 A 列的主 SKU（如 G520）。缺货起止表里那些 `amzn.gr.G520-
+                # <hash>-LN` 别名段（台账回填时原样写进去的历史包袱）在日销表公式里
+                # **根本匹配不到**，本不该计入当月缺货天数。但本函数此前用
+                # `_norm_sku` 把别名归并成主 SKU，凭空给欧洲 G520 等人多算了 9 天，
+                # 断货日均被抬高约一倍（41.2 vs 日销表 21.5 / 订单重算 21.7）。
+                # 抽样实证：G421/G117/G122/G141/G180/G260/G159 在其别名段声称的
+                # 缺货期 11-01~09 天天出货 → 确系假缺货。
+                # 修法与此表口径对齐：归并后 != 原始 SKU 的别名段一律跳过。
+                if _norm_sku(sku) != str(sku).strip():
+                    skipped_alias += 1
+                    continue
+                d = _one_month_days(s0, e0, snap_dt)
+                if not d:
+                    continue
+                found_rows += 1
+                for (s, a) in tgts:
+                    key = (s, a, _norm_sku(sku))
+                    # 2026-11-18：日销表公式用 SUMIF(B:B,A,F:F) **累加**同一 SKU
+                    # 所有缺货段，这里也必须累加（原来 max 只取最长一段 → 52 个
+                    # SKU 两边分母对不上，最多差 7 天、日均差 8 倍）。
+                    out[key] = out.get(key, 0) + d
+    if skipped_alias:
+        print(f"[缺货天数] 跳过 {skipped_alias} 段 amzn.gr 别名（日销表精确匹配不认，"
+              f"非真缺货）", flush=True)
     if found_books == 0:
-        print("[缺货天数] !! 一本透视表都没读到（实时速度退化为 当月累计÷已过天数）", flush=True)
+        print("[缺货天数] !! 一本缺货起止表都没读到（实时速度退化为 当月累计÷已过天数）",
+              flush=True)
     else:
-        print(f"[缺货天数] 读到 {found_books} 本簿的缺货起止表，"
+        print(f"[缺货天数] 读到 {found_books} 本簿的缺货起止表（{found_rows} 段有当月天数），"
               f"当月有缺货记录的 SKU {len({k[2] for k in out})} 个", flush=True)
     return out
 
@@ -305,8 +295,136 @@ def hist_sold(book_map=None):
     return {k for k, ms in hist_months(book_map).items() if sum(ms) > 0}
 
 
+def ship_transit(book_map=None):
+    """{(site, acct, sku): 调拨在途 H}，按分析表「货件列」逐行重算。
+
+    ⚠️ 为什么要重算，不读 H 列：H 是活公式（`=IF(ISNUMBER(FIND("到货",I5)),0,IF(I5="",0,I5))`
+    逐列累加），openpyxl 存盘后公式缓存被清空 → 脚本读到的是 None/0，不是真值。
+    所以这里按与公式**完全相同的规则**自己累加：
+      ① 行1 有货件号（int 也算——美客多簿的行1 是数字）；
+      ② 行5 标签**不含**「到货/接收」（含 = 整列归零，与 FIND 语义一致）；
+      ③ 数据区（行7+）该列的数值相加。
+    列范围以行5「在途差额」为右边界（与 shipments.detect_sheet_cols 同源），
+    read_only 模式下不依赖 ws.cell()。
+
+    2026-11-11 用户拍板：H 只作**辅助观察列**，不进判级、不进建议数量。
+    """
+    book_map = book_map or _book_of()
+    want = {}
+    for (site, acct), bk in book_map.items():
+        want.setdefault(bk, []).append((site, acct))
+    out, ok_books, hit_books = {}, 0, 0
+    for bk, keys in want.items():
+        p = os.path.join(C.WORK_DIR, bk)
+        if not os.path.isfile(p):
+            continue
+        try:
+            wb = load_workbook(p, read_only=True, data_only=True)
+        except Exception:
+            continue
+        ok_books += 1
+        got = {}                                   # (表名原文, sku) → 件数
+        for ws in wb.worksheets:
+            nm = ws.title
+            if "分析表" not in nm:
+                continue
+            raw = nm.replace("-每日库存分析表", "").strip()
+            it = ws.iter_rows(values_only=True)
+            try:
+                r1 = next(it)                       # 行1 货件号
+                for _ in range(3):                  # 行2/3/4
+                    next(it)
+                r5 = next(it)                       # 行5 标签
+            except StopIteration:
+                continue
+            last = None
+            for c, v in enumerate(r5):
+                if isinstance(v, str) and "在途差额" in v:
+                    last = c - 1                    # 「在途差额」前一列 = 最后一个货件列
+                    break
+            if last is None:
+                last = 27                           # 兜底 AB
+            cols, used = [], {}
+            for c in range(9, min(last, len(r1) - 1) + 1):
+                v1 = r1[c] if c < len(r1) else None
+                if v1 is None or not str(v1).strip():
+                    continue
+                v5 = r5[c] if c < len(r5) else None
+                if "到货" in str(v5 or "") or "接收" in str(v5 or ""):
+                    used[str(v1).strip()] = None     # 已到货 → 该列计 0
+                    continue
+                used[str(v1).strip()] = 0.0
+                cols.append(c)
+            if not cols:
+                continue
+            hit_books += 1
+            for row in it:                          # 迭代器已在行6
+                if not row:
+                    continue
+                sku = row[0] if len(row) else None
+                if sku is None or not str(sku).strip():
+                    continue
+                s = 0.0
+                for c in cols:
+                    v = row[c] if c < len(row) else None
+                    if isinstance(v, (int, float)):
+                        s += v
+                if s:
+                    k = (raw, _norm_sku(sku))
+                    got[k] = got.get(k, 0) + s
+        wb.close()
+        # 表名 ↔ SITES 里的站点名要**双认**：SITES 用全称（沙特阿拉伯/澳大利亚），
+        # 而 _ALIAS 是给「备货天数」用的简称（沙特/澳洲）。只按一边匹配会整站漏掉
+        # ——2026-11-11 实测沙特/澳洲两站 H 全空，就是这里只做了单向映射。
+        for (raw, sku), qty in got.items():
+            cands = {raw, _ALIAS.get(raw, raw)}
+            for (site, acct) in keys:
+                if site in cands:
+                    out[(site, acct, sku)] = out.get((site, acct, sku), 0) + qty
+    if ok_books and not hit_books:
+        print("[在途(调拨)] !! 一张分析表都没扫到货件列（辅助列全 0）", flush=True)
+    else:
+        print(f"[在途(调拨)] 扫到 {hit_books} 张分析表的货件列，"
+              f"有调拨在途的 {len(out)} 个 SKU·站点", flush=True)
+    return out
+
+
+def _node_conf(g, h):
+    """→ (节点, 置信度)。**纯辅助**，不参与任何判定（2026-11-11 用户拍板）。
+
+    一票货在同一时刻只落在一条账上，所以两套账的「谁有数」本身就说明货在哪一段：
+      调拨段：已排未发 / 已发未入网 —— 只有 H 有数，库存报告的 afn-inbound 还看不见
+      亚马逊段：已入网未上架/在收 —— 只有 G 有数，我方货件列已打到货并退场
+      两段都有：要么是两票不同的货（正常），要么同一票没打「部分到货」被双计（异常）
+    置信度只描述「这行的在途数字能不能直接信」，与缺货等级完全解耦：
+      A 单一账     —— 只有一边有数，货在哪一段很明确，可以直接采信
+      B 待亚马逊识别/库存滞后 —— 调拨账领先，属正常滞后（亚马逊还没入网识别）
+      C 疑似双计/待核对 —— **两边数字几乎或完全一样，极可能是同一票货被两边各记一次**
+                          （货已入网进了 G，但货件列没打「到货」还留在 H），
+                          这时 G+H 会把在途算两遍，必须先核清再决定信哪一边。
+
+    ⚠️ 「两边相等 = 一致」是陷阱：20261111 实测 1678 行里有 554 行 G 与 H **完全相等**，
+    同一批货数量分毫不差的概率极低 → 定性为疑似双计，不是「两账一致」。
+    """
+    if g <= 0 and h <= 0:
+        return "无在途", "—"
+    if h > 0 and g <= 0:
+        return "调拨段", "B 待亚马逊识别"
+    if g > 0 and h <= 0:
+        return "亚马逊段", "A 单一账"
+    if abs(g - h) < 1e-9:
+        return "两段·同数", "C 疑似双计"
+    tol = max(20.0, 0.05 * (g + h))
+    if h - g > tol:
+        return "两段·调拨领先", "B 库存滞后"
+    if g - h > tol:
+        return "两段·库存领先", "C 库存领先"
+    return "两段·接近", "B 数值接近"
+
+
+
 def collect(snap_dir, snap_day, lead=7, classify_unsold=True, with_history=True,
-            legacy_dos=False, moq=0):
+            legacy_dos=False, moq=0, stock_dos=False):
     """→ (items, meta)
 
     classify_unsold=True（默认）时，把「三级 且 无在途 且 今年从未有过销量」的 SKU
@@ -317,6 +435,9 @@ def collect(snap_dir, snap_day, lead=7, classify_unsold=True, with_history=True,
     （数据源 = 月度块，与 classify_unsold 共用一次读取）。所有等级都补。
 
     moq>1 时建议补货量按最小批量向上取整（件/箱），与 stockout_report 的 --moq 同义。
+
+    stock_dos=False（默认）：可售天数 = (可售+预留+在途G)÷本月日均（日销表 AG 口径）。
+    stock_dos=True：回退成只看现货 (可售+预留)÷本月日均（日销表 AF 口径，2026-11-26 前的老口径）。
     """
     m = plan_days_map()
     rows, sales_only, missing, warn, snap_dt, _ = S.build(
@@ -366,14 +487,22 @@ def collect(snap_dir, snap_day, lead=7, classify_unsold=True, with_history=True,
         return (r["site"], r["acct"], _norm_sku(r["sku"]))
 
     # 当月缺货天数（日销表实时速度的分母修正项），读各簿透视表
-    oos = oos_days(_book_of(), snap_day) if with_history else {}
+    _bm = _book_of()
+    oos = oos_days(_bm, snap_day) if with_history else {}
+    # 调拨在途 H（辅助列，2026-11-11）：与判级完全无关，只用来摆事实
+    ship_in = ship_transit(_bm)
     elapsed = snap_dt.day - 1                       # DAY(锚点-1)，与日销表同源
 
-    def _daily_mtd(r):
+    def _daily_mtd(r, d_prev=None):
         """实时速度 = 当月累计 ÷ (已过天数 − 当月缺货天数)。日销表 T / AD 列口径。
 
         断货那几天没货可卖，销量天然少；不剔掉会把日均低估、可售天数虚高。
         美客多没有逐日销量（q_mtd=None）→ 退化为近30天日均，与它自己的口径一致。
+
+        2026-11-18 分母保护：分母 ≤2 天时硬除会把日均放大十几倍（分母1）或
+        被 IFERROR 压成 0.0（分母0）—— 与日销表公式改造同步，回退上月日均
+        （d_prev），没有上月销量再退近30天÷30。分母 3+ 保留断货扣减（含 G593
+        澳洲分母5→0.6 这类正确案例，不动 C 方案成果）。
         """
         q = r.get("q_mtd")
         if q is None:
@@ -384,6 +513,10 @@ def collect(snap_dir, snap_day, lead=7, classify_unsold=True, with_history=True,
             den = elapsed + 7 - oos.get(_key(r), 0)
         else:
             den = elapsed - oos.get(_key(r), 0)
+        if den <= 2 and elapsed >= 8:              # 分母过小：回退上月日均
+            if d_prev is not None and d_prev > 0:
+                return d_prev
+            return (r.get("q30") or 0) / 30.0
         return (q / den) if den > 0 else 0.0
 
     # 「今年卖过」= 月度块有销量 **或** 近30天有销量。
@@ -418,21 +551,40 @@ def collect(snap_dir, snap_day, lead=7, classify_unsold=True, with_history=True,
         plan = plan_of(r["site"], r["acct"], m)
         key = _key(r)
         m_prev, m3, m_ytd = _hist_cols(key, r.get("q30")) if with_history else (None, None, None)
-        # 日销表两个日均 + 含预留的可售天数（2026-10-29 用户要求「搬过来」）
-        # 日均先按 3 位小数定值，可售天数再用**这个定值**去除 —— 与日销表
-        # 「ROUND(日均,1) 后再算 (F+E)/T」的做法一致，保证表里看到的数能对上。
-        d_mtd = round(_daily_mtd(r), 3)
+        # 日销表两个日均 + 可售天数（2026-10-29「搬过来」；2026-11-26 起含在途）
+        # 日均先按 3 位小数定值，可售天数再用**这个定值**去除 —— 与日销表一致，保证表里能对上。
         d_prev = round(m_prev / DAYS_PREV, 3) if m_prev is not None else None   # 日历天数
+        d_mtd = round(_daily_mtd(r, d_prev), 3)
+        # ⚠️ 2026-11-26 用户要求：可售天数必须与日销表「在售在途可售天数」(AG) 同口径，
+        #    即 **(可售 + 预留 + 在途G) ÷ 本月日均**；只算现货会把「货已发、10 天后到」的
+        #    SKU 全报成一级，一级虚高 21%（11-25 实测 1443 → 1138 行，305 行是因在途误报）。
+        #    inb 只能取亚马逊 G（afn-inbound 三态）；**不能加调拨 H** —— H 与 G 大面积同源，
+        #    945 行两者同时>0、其中 720 行 G≈H，相加=双计（见 断货分析/_算法测试/调拨口径对比）。
+        #    现货口径仍在（dos_stock），只是不再当判级依据。
+        _stock = (r.get("avail") or 0) + (r.get("reserved") or 0)
+        _inb = r.get("inbound") or 0
         if d_mtd > 0:
-            dos_v = ((r.get("avail") or 0) + (r.get("reserved") or 0)) / d_mtd
+            dos_stock = _stock / d_mtd                    # 日销表 AF「在售可售天数」
+            dos_v = (_stock + _inb) / d_mtd                # 日销表 AG「在售在途可售天数」
         else:
-            dos_v = None                            # T=0 → 日销表显示 "-"
-        # 判定用哪个可售天数：默认日销表口径（含预留、本月卖速）；
-        # --legacy-dos 回退到 2026-10-28 前的「可售 ÷ 近30天日均」。
-        dos_use = r.get("dos") if legacy_dos else dos_v
+            dos_stock = dos_v = None                       # T=0 → 日销表显示 "-"
+        # 判定用哪个可售天数：默认日销表 AG 口径（含预留、含在途G、本月卖速）；
+        # --stock-dos 回退到 AF 口径（只看现货）；--legacy-dos 回退到 2026-10-28 前的
+        # 「可售 ÷ 近30天日均」。
+        if legacy_dos:
+            dos_use = r.get("dos")
+        elif stock_dos:
+            dos_use = dos_stock
+        else:
+            dos_use = dos_v
         g, why = grade(r.get("avail"), r.get("inbound"), dos_use, plan, lead)
         if not g:
             continue
+        # 辅助列（2026-11-11 用户拍板「保留原本判定、只做辅助」）：
+        # 只读出来摆事实，不改 g、不改 dos、不改 buy —— 判级与建议数量和昨天逐字一致。
+        _g_val = r.get("inbound") or 0
+        _h_val = ship_in.get(key, 0) or 0
+        node, conf = _node_conf(_g_val, _h_val)
         dos = r.get("dos")
         # 归并注记（2026-11-03）：库存报告的 amzn.gr.* 别名行已并入本行，可售/在途
         # 是成员行之和 —— 不注明的话，采购对不上原始报告里「裸 SKU 那一行」的数。
@@ -519,10 +671,18 @@ def collect(snap_dir, snap_day, lead=7, classify_unsold=True, with_history=True,
         items.append(dict(
             level=g, site=r["site"], acct=r["acct"], sku=r["sku"],
             name=(r.get("name") or "").strip(),
+            # 型号（2026-12-02 用户要求）：品名列仍是库存报告的长 listing 标题（保留原样），
+            # 另起一列填商品资料「型号」——与日销表 B 列同源、即 PM.attrs()["model"]。
+            # _pa 上面已按 SKU 取好（含国家后缀回退）；查不到商品资料则留空。
+            pmodel=(_pa.get("model") or "").strip() if _pa.get("model") else None,
             avail=r.get("avail"), inbound=r.get("inbound"),
+            # 辅助四列（2026-11-11）：调拨在途 H、两账差额、节点、置信度。
+            # ⚠️ 这四列**不参与任何计算**，只是把「两套账各有多少、谁领先」摆出来给人核。
+            inbound_ship=_h_val, ship_gap=_g_val - _h_val,
+            node=node, conf=conf,
             q7=r.get("q7"), q30=r.get("q30"), daily=r.get("daily"),
             m_prev=m_prev, m3=m3, m_ytd=m_ytd,
-            daily_mtd=d_mtd, daily_prev=d_prev, dos_v=dos_v,
+            daily_mtd=d_mtd, daily_prev=d_prev, dos_v=dos_v, dos_stock=dos_stock,
             reserved=(r.get("reserved") or 0), oos=oos.get(key, 0),
             dos=dos, plan=plan,
             # 缺口天数必须与「可售天数」显示列、以及判级用的是同一个可售天数，
@@ -555,7 +715,7 @@ def collect(snap_dir, snap_day, lead=7, classify_unsold=True, with_history=True,
                 total=len(rows), sales_only=sales_only, cur_m=cur_m,
                 with_history=with_history, elapsed=elapsed, oos_rows=len(oos),
                 classified=classify_unsold, degraded=degraded, moq=moq,
-                lead=lead,
+                lead=lead, stock_dos=stock_dos,
                 age_xlsx=(os.path.basename(_age_p) if _age_p else None),
                 age_per=_age_per,
                 # 日历口径（2026-11-07）：把三个分母带出去，供说明文案引用。
@@ -564,23 +724,44 @@ def collect(snap_dir, snap_day, lead=7, classify_unsold=True, with_history=True,
                 days_prev=DAYS_PREV, days_m3=DAYS_M3, days_q30=DAYS_Q30,
                 # 商品资料覆盖（2026-11-07）：{SKU: [站点/账号, ...]}，供报表脚注与告警
                 pm_path=PM.find_path(), pm_total=len(pm), pm_miss=_pm_miss)
+    # 可售快照（2026-11-13，C 方案）：全站点 × 全 SKU 的可售/预留/在途/当月日均。
+    # 为什么要单独落一份：日销表存盘后公式缓存全清，缺货起止表里只有 C/D 两列静态值，
+    # 事后无法回答「这个 SKU 哪天可售变成 0」——而那正是判断断货起点的唯一硬证据。
+    # 本函数已经把 rows 全算完了，落盘是零额外读盘。
+    meta["_snapshot"] = [
+        dict(site=r["site"], acct=r["acct"], sku=r["sku"],
+             avail=int(r.get("avail") or 0), reserved=int(r.get("reserved") or 0),
+             inbound=int(r.get("inbound") or 0),
+             transit_h=int(ship_in.get(_key(r), 0)),
+             q_mtd="" if r.get("q_mtd") is None else int(r.get("q_mtd") or 0),
+             q30=int(r.get("q30") or 0),
+             dos="" if r.get("dos") is None else round(float(r["dos"]), 1),
+             state=r.get("state") or "")
+        for r in rows]
     return items, meta
 
 
 # ---------------- 输出 ----------------
 _LEVEL_ORDER = {"一级": 0, "二级": 1, "三级": 2}
 _COLS = [("level", "缺货等级"), ("site", "站点"), ("acct", "账号"), ("sku", "SKU"),
-         ("name", "品名"),
+         ("name", "品名"), ("pmodel", "型号"),
          # 商品资料（2026-11-07）：采购第一眼要看清这是壳还是膜、这个 SKU 还卖不卖
          ("ptype", "类型"), ("pstatus", "商品状态"), ("pscore", "销量评级"),
          ("avail", "可售库存"), ("reserved", "预留"),
          ("inbound", "在途"),
+         # 辅助四列（2026-11-11 用户拍板「保留原本判定、只做辅助」）：
+         # 「在途」= 亚马逊 afn-inbound（G），这四列把另一套账也摆出来，只观察不改判定。
+         ("inbound_ship", "在途(调拨)"), ("ship_gap", "差额(G−H)"),
+         ("node", "节点"), ("conf", "置信度"),
          ("q7", "近7天"), ("q30", "近30天"),
          ("m_prev", "上月销量"), ("m3", "近3月销量"), ("m_ytd", "今年累计"),
          # 两个日均都是日销表口径：本月日均=实时速度（当月累计÷(已过−缺货天数)），
-         # 上月日均=上月销量÷30。可售天数=(可售+预留)÷本月日均，与日销表 V 列一致。
+         # 上月日均=上月销量÷本月日历天数。
+         # 可售天数（2026-11-26 改）= (可售+预留+在途G)÷本月日均 = 日销表 AG「在售在途可售天数」；
+         # 「现货天数」= (可售+预留)÷本月日均 = 日销表 AF，保留来看「货在路上、手里还有多少」。
          ("daily_mtd", "本月日均"), ("daily_prev", "上月日均"),
-         ("dos_v", "可售天数"), ("plan", "计划备货天数"), ("gap", "缺口天数"),
+         ("dos_v", "可售天数(含在途)"), ("dos_stock", "现货天数"),
+         ("plan", "计划备货天数"), ("gap", "缺口天数"),
          ("why", "判定依据"), ("src", "数据源")]
 
 
@@ -591,13 +772,20 @@ _HIST_COLS = ("m_prev", "m3", "m_ytd")
 # 采购只看这一张就能下单，不用回头对照别的 sheet。
 _ADV_COLS = [
     ("prio", "优先级"), ("level", "缺货等级"), ("site", "站点"), ("acct", "账号"),
-    ("sku", "SKU"), ("name", "品名"),
+    ("sku", "SKU"), ("name", "品名"), ("pmodel", "型号"),
     # 商品资料（2026-11-07）：类型（钢化膜/水凝膜/手机壳…）、商品状态（在售/停售）、
     # 销量评级（A~E / XA~XE）。评级 E、XE 与停售 SKU 的建议数量已被压成 0，
     # 原因写在「停购原因」列，采购一眼能看出为什么这行不用下单。
     ("ptype", "类型"), ("pstatus", "商品状态"), ("pscore", "销量评级"),
     ("pbrand", "品牌"), ("pvendor", "供应商"),
     ("avail", "可售库存"), ("reserved", "预留"), ("inbound", "在途"),
+    # 辅助（2026-11-11）：调拨在途 H。⚠️ 建议数量 `buy` 仍只减 G，H 不参与 ——
+    # 这一列是给采购核对「货其实已经在路上」用的，不给它下单依据。
+    ("inbound_ship", "在途(调拨)"),
+    # 差额（2026-11-11 用户要求）：= 在途(G) − 在途(调拨)(H)。同样是辅助列，
+    # 正数=亚马逊认得比我方多（可能漏记货件），负数=货已发但亚马逊还没入网（正常滞后），
+    # 0=两边同数（疑似双计，需人核）。不参与 buy。
+    ("ship_gap", "差额(G−H)"),
     ("q7", "近7天"), ("q30", "近30天"), ("m3", "近3月销量"), ("m_ytd", "今年累计"),
     ("by_daily", "计算日均"), ("by_src", "日均来源"),
     # ⚠️ 这里不放明细表的「缺口天数」：那列按近30天日均算，而建议补货量按计算日均
@@ -656,8 +844,8 @@ def _sheet(ws, title, items, cols=None):
         for j, (k, _l) in enumerate(cols, start=1):
             v = it.get(k)
             if isinstance(v, float):
-                if k in ("dos_v", "gap"):
-                    v = round(v, 1)                # 可售天数/缺口天数：1 位
+                if k in ("dos_v", "dos_stock", "gap"):
+                    v = round(v, 1)                # 可售天数/现货天数/缺口天数：1 位
                 elif k in ("daily_mtd", "daily_prev"):
                     v = round(v, 3)                # 日均：3 位（用户 2026-10-29 要求）
             ws.cell(row=i, column=j, value=v)
@@ -669,7 +857,7 @@ def _sheet(ws, title, items, cols=None):
     ws.freeze_panes = "A3"
     ws.auto_filter.ref = f"A2:{get_column_letter(len(cols))}{max(len(items) + 2, 3)}"
     for j, (k, label) in enumerate(cols, start=1):
-        w = {"name": 40, "why": 42, "sku": 12, "site": 12, "acct": 10}.get(k, len(label) * 2 + 2)
+        w = {"name": 40, "pmodel": 22, "why": 42, "sku": 12, "site": 12, "acct": 10}.get(k, len(label) * 2 + 2)
         ws.column_dimensions[get_column_letter(j)].width = w
 
 
@@ -707,6 +895,23 @@ def _advice_sheet(wb, adv, meta, live_n):
             f"【数量梯队】{tier_txt}，整表按梯队从大到小排，「梯队内序号」= 该档第几单。"
             f"只列建议量 > 0 的 {len(adv)} 个 / 缺货 {live_n} 个；"
             f"未列入 = 在途已覆盖目标库存或无需补货。"
+            # 辅助列口径（2026-11-11）：明确「在途(调拨) 没进公式」，否则采购会以为少减了一笔。
+            # 2026-11-11 二次补充：原话「只作核对参考」太简，采购看不出这列代表哪一段货、
+            # 偏大多少、以及为什么不能直接拿去扣，拆成 4 条讲透。
+            f"【在途(调拨)】这一列只作核对参考，没有参与上面的建议数量计算，四点说明："
+            f"①它是「我方账」——货件列里行5 还没打「到货」的票，按票把发货数量加起来（H），"
+            f"代表货已排未发／已发在途／已到港未入仓这一段，亚马逊后台还看不见；"
+            f"②建议数量仍按原口径「目标库存 − 可售库存 − 在途」算，这里的「在途」只指"
+            f"亚马逊 afn-inbound（G），H 一个字都没减；"
+            f"③所以 H 有数的行，建议数量会偏大，偏大的上限就是这一列的件数；"
+            f"「含在途可撑天数」同样没算 H，不能把它当「已经补足了」的依据；"
+            f"④一票货同一时刻只会记在一边：亚马逊没识别时只有 H 有数，入库上架后才转到 G。"
+            f"正常情况下两边不该同时有数，若同时有数先看「置信度」是不是 C（疑似双计）。"
+            f"【差额(G−H)】= 在途 − 在途(调拨)：正数=亚马逊认得比我方多（可能漏记货件），"
+            f"负数=货已发、亚马逊还没入网（正常滞后），0=两边同数（疑似双计）或两账都没有。"
+            f"这一列同样不参与建议量。"
+            f"「置信度」六档（A 单一账 / B 待亚马逊识别·库存滞后·数值接近 / C 疑似双计·库存领先）"
+            f"的含义与当日各档行数，写在『汇总』表底脚注；核对清单直接筛「置信度 = C」。"
             + (f"建议量已按 {moq} 件/箱向上取整。" if moq > 1 else "")
             + (f"【库龄】七档来源《{meta.get('age_xlsx')}"
                + (f"》（期数 {meta.get('age_per')}，随月销表更新，与当日快照可能有 1~2 天时点差）"
@@ -730,7 +935,7 @@ def _advice_sheet(wb, adv, meta, live_n):
         c.fill, c.font = _HDR_FILL, _HDR_FONT
         c.alignment = Alignment(horizontal="center", vertical="center")
         ws.column_dimensions[get_column_letter(j)].width = ({
-            "name": 40, "action": 14, "sku": 12, "site": 10,
+            "name": 40, "pmodel": 22, "action": 14, "sku": 12, "site": 10,
             "by_src": 11, "buy": 11, "tier": 12, "tier_seq": 11,
         }.get(_k) or (8 if _k in _AGE_TIER_KEYS or _k == "stale"
                       else len(label) * 2 + 2))
@@ -797,9 +1002,72 @@ def _hist_tip(meta, snap_day):
     prev = "%d月" % (cm - 1) if cm >= 2 else "去年12月"
     m3 = "%d~%d月" % (max(1, cm - 2), cm)
     dp = meta.get("days_prev") or 30
+    _dos_txt = ("可售天数=(可售+预留)÷本月日均（--stock-dos，只看现货）"
+                if meta.get("stock_dos")
+                else "可售天数=(可售+预留+在途G)÷本月日均，与日销表「在售在途可售天数」同口径")
     return (f"（销量列：上月={prev}　近3月={m3}　今年累计=1~{cm}月，源=日销表月度块；"
             f"本月日均=实时速度=当月累计÷(已过{meta.get('elapsed', '')}天−当月缺货天数)，"
-            f"上月日均=上月销量÷{dp}（{prev}日历天数）；可售天数=(可售+预留)÷本月日均）")
+            f"上月日均=上月销量÷{dp}（{prev}日历天数）；{_dos_txt}）")
+
+
+def write_snapshot(meta, day):
+    """把 collect() 算好的全量行落成 可售快照 CSV → 路径
+
+    trunk/data/数据归属周期/{YYYYMM}/可售快照/{YYYYMMDD}.csv
+    这是「缺货台账」的唯一历史依据：每天一份，之后回推断货区间全靠它。
+    写失败不致命（当日缺货表照出），但没有它下一天就少一个观测点。
+    """
+    rows = meta.get("_snapshot") or []
+    if not rows:
+        return None
+    out_dir = os.path.join(C.SNAP_BASE, str(day)[:6], "可售快照")
+    os.makedirs(out_dir, exist_ok=True)
+    p = os.path.join(out_dir, f"{day}.csv")
+    cols = ["site", "acct", "sku", "avail", "reserved", "inbound",
+            "transit_h", "q_mtd", "q30", "dos", "state"]
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(cols)
+        for r in rows:
+            w.writerow([r.get(c, "") for c in cols])
+    os.replace(tmp, p)
+    return p
+
+
+def _save_retry(wb, out, tries=40, wait=1.5):
+    """存盘；同名文件正被 WPS/Excel/预览面板打开时 PermissionError → 重试而不是整趟白跑。
+    2026-11-11 加：用户在预览面板里看这张表时重跑，openpyxl 直接写不进去。"""
+    for i in range(tries):
+        try:
+            wb.save(out)
+            if i:
+                print(f"[存盘] 第 {i + 1} 次尝试成功", flush=True)
+            return out
+        except PermissionError:
+            if i == 0:
+                print(f"[存盘] 文件被占用（有人在 WPS/Excel/预览里开着），每 {wait:g}s 重试一次，"
+                      f"最多约 {tries * wait / 60:.0f} 分钟：{os.path.basename(out)}", flush=True)
+            time.sleep(wait)
+    raise PermissionError(f"存盘失败：文件一直被占用，请关闭后重跑 → {out}")
+
+
+_CONF_DESC = [
+    ("A 单一账", "只有亚马逊账有数，可直接信"),
+    ("B 待亚马逊识别", "货已发、亚马逊还没入网，属正常滞后"),
+    ("B 库存滞后", "调拨明显多于库存报告"),
+    ("B 数值接近", "差额在 5% 内，可能一票分批发"),
+    ("C 疑似双计", "两边数字完全相同，需人核"),
+    ("C 库存领先", "亚马逊认得比我方多，需核"),
+]
+
+
+def _conf_legend(items):
+    """置信度六档 + 当日各档行数。纯文案，不改任何判定（2026-11-11）。"""
+    cnt = Counter(str(it.get("conf") or "—") for it in items)
+    parts = [f"{n} {cnt.get(n, 0)}（{d}）" for n, d in _CONF_DESC]
+    return (f"「置信度」六档，当日 {len(items)} 行：" + "｜".join(parts) + "。"
+            f"另 {cnt.get('—', 0)} 行两账都没数（三级为主），标签为「—」。")
 
 
 def write(items, meta, out_dir, snap_day):
@@ -819,7 +1087,9 @@ def write(items, meta, out_dir, snap_day):
     ws.title = "汇总"
     ws.cell(row=1, column=1, value=f"缺货情况汇总（快照 {snap_day}）").font = Font(bold=True, size=12)
     hdr = ["站点", "账号", "一级", "二级", "三级", "合计", "其中近30天有动销",
-           "计划备货天数", "未起量(单列,不计入)"]
+           "计划备货天数", "未起量(单列,不计入)",
+           # 辅助两列（2026-11-11）：用来判断「这个账号的缺货数到底有多可信」
+           "其中有调拨在途", "其中两账待核对(C)"]
     for j, h in enumerate(hdr, start=1):
         c = ws.cell(row=2, column=j, value=h)
         c.fill, c.font = _HDR_FILL, _HDR_FONT
@@ -828,20 +1098,26 @@ def write(items, meta, out_dir, snap_day):
     _KEY = {"一级": "l1", "二级": "l2", "三级": "l3"}
     for it in live:
         k = (it["site"], it["acct"])
-        a = agg.setdefault(k, dict(l1=0, l2=0, l3=0, live=0, plan=it["plan"], unsold=0))
+        a = agg.setdefault(k, dict(l1=0, l2=0, l3=0, live=0, plan=it["plan"],
+                                   unsold=0, h=0, c=0))
         a[_KEY[it["level"]]] += 1
         if (it.get("q30") or 0) > 0:
             a["live"] += 1
+        if (it.get("inbound_ship") or 0) > 0:
+            a["h"] += 1
+        if str(it.get("conf") or "").startswith("C"):
+            a["c"] += 1
     for it in unsold:
         k = (it["site"], it["acct"])
-        a = agg.setdefault(k, dict(l1=0, l2=0, l3=0, live=0, plan=it["plan"], unsold=0))
+        a = agg.setdefault(k, dict(l1=0, l2=0, l3=0, live=0, plan=it["plan"],
+                                   unsold=0, h=0, c=0))
         a["unsold"] += 1
     r = 3
     for (site, acct) in sorted(agg, key=lambda x: (x[1] != "主账号", x[0])):
         a = agg[(site, acct)]
         tot = a["l1"] + a["l2"] + a["l3"]
         vals = [site, acct, a["l1"], a["l2"], a["l3"], tot, a["live"], a["plan"],
-                a["unsold"] or None]
+                a["unsold"] or None, a["h"] or None, a["c"] or None]
         for j, v in enumerate(vals, start=1):
             ws.cell(row=r, column=j, value=v)
         r += 1
@@ -852,6 +1128,12 @@ def write(items, meta, out_dir, snap_day):
     ws.cell(row=r, column=7,
             value=sum(1 for it in live if (it.get("q30") or 0) > 0)).font = Font(bold=True)
     ws.cell(row=r, column=9, value=len(unsold) or None).font = Font(bold=True)
+    ws.cell(row=r, column=10,
+            value=sum(1 for it in live if (it.get("inbound_ship") or 0) > 0) or None
+            ).font = Font(bold=True)
+    ws.cell(row=r, column=11,
+            value=sum(1 for it in live if str(it.get("conf") or "").startswith("C")) or None
+            ).font = Font(bold=True)
     for j in range(1, len(hdr) + 1):
         ws.column_dimensions[get_column_letter(j)].width = 14
     if unsold:
@@ -860,6 +1142,19 @@ def write(items, meta, out_dir, snap_day):
                              f"已单列到「未起量」sheet。⚠️ 它不属于左边「三级」那列（三级只统计有销量的），"
                              f"所以这个数比三级大是正常的。")
         note.font = Font(size=9, italic=True, color="808080")
+
+    # 辅助列脚注（2026-11-11）：「在途/在途(调拨)/节点/置信度」不改任何判定，
+    # 但采购看见两列在途会问「为什么不用它算」，所以口径必须写在表上。
+    _nr = (r + 3) if unsold else (r + 2)
+    note2 = ws.cell(
+        row=_nr, column=1,
+        value="「在途」= 亚马逊库存报告的 afn-inbound（G）；「在途(调拨)」= 我方货件列里未到货的票（H）。"
+              "两套账各自记数，一票货同一时刻只会在其中一边；"
+              "「节点」调拨段=已发未入网（亚马逊还看不见），亚马逊段=已入网未上架（我方已打到货并退场），"
+              "两段都有=要么是两票不同的货、要么同一票没打「部分到货」被双计。"
+              + _conf_legend(live)
+              + "⚠️ 这四列只作辅助观察，缺货等级与建议补货量仍按原口径计算，未使用 H。")
+    note2.font = Font(size=9, italic=True, color="808080")
 
     tip = _hist_tip(meta, snap_day)
     tip = ("　" + tip) if tip else ""          # 无销量列时不要留个尾巴空格
@@ -889,8 +1184,321 @@ def write(items, meta, out_dir, snap_day):
         _sheet(wb.create_sheet("未起量"),
                f"未起量 · 今年从未有过销量（{len(us)} 个，不计入缺货数）{tip}", us, cols)
 
-    wb.save(out)
-    return out
+    return _save_retry(wb, out)
+
+
+# ---------------- Markdown 摘要（2026-11-12） ----------------
+def _mc(v):
+    """Markdown 单元格：None → —，竖线转全角（否则整行表格会错列）。"""
+    if v is None or v == "":
+        return "—"
+    return str(v).replace("|", "｜").replace("\n", " ")
+
+
+def _md1(v):
+    return "—" if v is None else f"{v:.1f}"
+
+
+def _mi(v):
+    """件数：H 是 SUM 出来的 float，直接写会变成「1193.0」，Markdown 表格里很扎眼。"""
+    if v is None:
+        return "—"
+    return f"{int(round(float(v)))}"
+
+
+_MN_SPLIT = (" für ", " Für ", " for ", " Para ", " para ", " 対応 ")
+
+
+def _mn(name, n=30):
+    """品名简写。库存报告的品名是整条 listing 标题（60~180 字，德/西/日/英），
+    直接塞进 md 表格会把每一列都撑爆，而且前三段（品牌 + 用途词）每行都一样、毫无信息量。
+
+    所以先剥掉「品牌 + 用途」前缀、只留型号那段 —— 采购认 SKU 靠的就是型号：
+      Ibywind Schutzfolie für Xiaomi 17 Ultra 5G,2 Stück …  →  Xiaomi 17 Ultra 5G,2 Stück …
+      Ibywind 2 Micas Cristal Templado Para Samsung Galaxy A56 5g  →  Samsung Galaxy A56 5g
+    剥完仍超长才截断；剥不出来（没命中分隔词）就整条截断。完整品名永远回 xlsx 看。
+    """
+    s = (name or "").strip()
+    if not s:
+        return "—"
+    s = s.replace("|", "｜").replace("\n", " ")
+    for sep in _MN_SPLIT:
+        i = s.find(sep)
+        if 0 < i < 45:                       # 前缀太长就不算「前缀」了，别硬切
+            cut = s[i + len(sep):].strip()
+            if len(cut) >= 6:                # 剥完只剩残渣就放弃
+                s = cut
+            break
+    return s if len(s) <= n else s[:n] + "…"
+
+
+def write_md(items, meta, out_dir, snap_day):
+    """每日缺货的 Markdown 摘要。
+
+    断货明细一直有 `断货报告_<日期>.md`，缺货表没有（2026-11-12 用户提出补齐）。
+    定位不是替代 xlsx —— 1678 行明细只有 xlsx 好看；这份 md 只管三件事：
+      ① 一眼看结论：总数、按账号分布、最该先动的那几十行
+      ② 能直接贴进聊天/邮件，不用截图
+      ③ 进 git 后每天 diff 就是变化轨迹（xlsx 是二进制，git 看不到内容）
+
+    ⚠️ 所有数字都取自同一个 items / meta，不重新计算、不换口径 ——
+    md 里任何一个数，都能在 xlsx 里一行行对上。
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, f"缺货报告_{snap_day}.md")
+
+    live = [it for it in items if not it.get("unsold")]
+    unsold = [it for it in items if it.get("unsold")]
+    adv = [it for it in live if (it.get("buy") or 0) > 0]
+    adv.sort(key=lambda x: (_TIER_ORDER.get(x.get("tier"), 9), -x["buy"],
+                            _PRIO_ORDER.get(x.get("prio"), 9), -(x.get("q30") or 0)))
+
+    cnt = Counter(it["level"] for it in live)
+    live_n = sum(1 for it in live if (it.get("q30") or 0) > 0)
+    by_prio = Counter(it["prio"] for it in adv)
+    buy_tot = sum(it["buy"] for it in adv)
+    h_rows = [it for it in live if (it.get("inbound_ship") or 0) > 0]
+    h_qty = sum(it["inbound_ship"] for it in h_rows)
+    c_rows = [it for it in live if str(it.get("conf") or "").startswith("C")]
+    c_dbl = [it for it in c_rows if it.get("conf") == "C 疑似双计"]
+
+    L = []
+    A = L.append
+    A(f"# 每日缺货 · {snap_day}\n")
+    A(f"> 快照 **{snap_day}**｜后勤周期 **{meta.get('lead', 7)} 天**｜"
+      f"在册 **{meta.get('total', 0)}** 个 SKU｜缺货 **{len(live)}**"
+      f"（一级 {cnt.get('一级', 0)} / 二级 {cnt.get('二级', 0)} / 三级 {cnt.get('三级', 0)}）\n")
+
+    # ---- 一、总览 ----
+    A("## 一、总览\n")
+    A(f"- 缺货 **{len(live)}** 个 SKU："
+      f"三级 **{cnt.get('三级', 0)}**（可售 0、在途 0，最紧急）、"
+      f"二级 **{cnt.get('二级', 0)}**（已断货、货在路上）、"
+      f"一级 **{cnt.get('一级', 0)}**（有货但撑不到下次到货）")
+    A(f"- 其中近 30 天有动销 **{live_n}** 个")
+    A(f"- 采购建议 **{len(adv)}** 个 SKU / **{buy_tot}** 件"
+      f"（P0 {by_prio.get('P0', 0)} / P1 {by_prio.get('P1', 0)} / "
+      f"P2 {by_prio.get('P2', 0)} / P3 {by_prio.get('P3', 0)}）")
+    if unsold:
+        A(f"- 未起量 **{len(unsold)}** 个（三级且今年从未有过销量，单列、不计入上面的缺货数）")
+    A(f"- 有调拨在途（H）**{len(h_rows)}** 行 / **{int(round(h_qty))}** 件；"
+      f"其中两账待核对 **{len(c_rows)}** 行（疑似双计 {len(c_dbl)} 行）")
+    A("")
+
+    A("### 按账号\n")
+    A("| 站点 | 账号 | 一级 | 二级 | 三级 | 合计 | 近30天动销 | 计划备货 | 未起量 | 有调拨在途 | 待核对(C) | 建议件数 |")
+    A("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    agg = {}
+    _KEY = {"一级": "l1", "二级": "l2", "三级": "l3"}
+    for it in live:
+        k = (it["site"], it["acct"])
+        a = agg.setdefault(k, dict(l1=0, l2=0, l3=0, live=0, plan=it.get("plan"),
+                                   unsold=0, h=0, c=0, buy=0))
+        a[_KEY[it["level"]]] += 1
+        if (it.get("q30") or 0) > 0:
+            a["live"] += 1
+        if (it.get("inbound_ship") or 0) > 0:
+            a["h"] += 1
+        if str(it.get("conf") or "").startswith("C"):
+            a["c"] += 1
+        a["buy"] += it.get("buy") or 0
+    for it in unsold:
+        k = (it["site"], it["acct"])
+        a = agg.setdefault(k, dict(l1=0, l2=0, l3=0, live=0, plan=it.get("plan"),
+                                   unsold=0, h=0, c=0, buy=0))
+        a["unsold"] += 1
+    _order = sorted(agg, key=lambda x: (-(agg[x]["l1"] + agg[x]["l2"] + agg[x]["l3"]),
+                                        x[0], x[1] != "主账号"))
+    for (site, acct) in _order:
+        a = agg[(site, acct)]
+        tot = a["l1"] + a["l2"] + a["l3"]
+        A(f"| {_mc(site)} | {_mc(acct)} | {a['l1']} | {a['l2']} | {a['l3']} | {tot} | "
+          f"{a['live']} | {_mc(a['plan'])} | {a['unsold'] or '—'} | "
+          f"{a['h'] or '—'} | {a['c'] or '—'} | {a['buy'] or '—'} |")
+    A(f"| **合计** | — | **{cnt.get('一级', 0)}** | **{cnt.get('二级', 0)}** | "
+      f"**{cnt.get('三级', 0)}** | **{len(live)}** | **{live_n}** | — | "
+      f"**{len(unsold) or '—'}** | **{len(h_rows) or '—'}** | **{len(c_rows) or '—'}** | "
+      f"**{buy_tot or '—'}** |")
+    A("")
+
+    # ---- 二~四、按等级 ----
+    def block(title, sub, rs, n=40, kind="三", sheet="全部缺货"):
+        A(f"## {title}\n")
+        if sub:
+            A(f"> {sub}\n")
+        if not rs:
+            A("（无）\n")
+            return
+        if kind == "三":
+            A("| 优先级 | 站点 | 账号 | SKU | 品名(简) | 可售 | 在途 | 在途(调拨) | 近30天 | "
+              "本月日均 | 计划备货 | 建议数量 | 判定依据 |")
+            A("|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|")
+            for it in rs[:n]:
+                A(f"| {_mc(it.get('prio'))} | {_mc(it['site'])} | {_mc(it['acct'])} | "
+                  f"{_mc(it['sku'])} | {_mn(it.get('name'))} | {_mc(it.get('avail'))} | "
+                  f"{_mc(it.get('inbound'))} | {_mi(it.get('inbound_ship'))} | "
+                  f"{_mc(it.get('q30'))} | {_md1(it.get('daily_mtd'))} | "
+                  f"{_mc(it.get('plan'))} | {_mc(it.get('buy') or '—')} | {_mc(it.get('why'))} |")
+        elif kind == "二":
+            A("| 优先级 | 站点 | 账号 | SKU | 品名(简) | 在途 | 在途(调拨) | 差额(G−H) | 近30天 | "
+              "含在途可撑天数 | 建议数量 | 判定依据 |")
+            A("|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---|")
+            for it in rs[:n]:
+                A(f"| {_mc(it.get('prio'))} | {_mc(it['site'])} | {_mc(it['acct'])} | "
+                  f"{_mc(it['sku'])} | {_mn(it.get('name'))} | {_mc(it.get('inbound'))} | "
+                  f"{_mi(it.get('inbound_ship'))} | {_mi(it.get('ship_gap'))} | "
+                  f"{_mc(it.get('q30'))} | {_md1(it.get('dos_in'))} | "
+                  f"{_mc(it.get('buy') or '—')} | {_mc(it.get('why'))} |")
+        else:
+            A("| 优先级 | 站点 | 账号 | SKU | 品名(简) | 可售 | 在途 | 现货天数 | "
+              "可售天数(含在途) | 缺口天数 | 本月日均 | 近30天 | 建议数量 | 判定依据 |")
+            A("|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+            for it in rs[:n]:
+                A(f"| {_mc(it.get('prio'))} | {_mc(it['site'])} | {_mc(it['acct'])} | "
+                  f"{_mc(it['sku'])} | {_mn(it.get('name'))} | {_mc(it.get('avail'))} | "
+                  f"{_mc(it.get('inbound'))} | {_md1(it.get('dos_stock'))} | "
+                  f"{_md1(it.get('dos_v'))} | {_md1(it.get('gap'))} | "
+                  f"{_md1(it.get('daily_mtd'))} | {_mc(it.get('q30'))} | "
+                  f"{_mc(it.get('buy') or '—')} | {_mc(it.get('why'))} |")
+        if len(rs) > n:
+            A(f"\n…另有 {len(rs) - n} 行，见 xlsx「{sheet}」sheet\n")
+        A("")
+
+    l3 = sorted([it for it in live if it["level"] == "三级"],
+                key=lambda x: (-(x.get("q30") or 0), x["site"], x["acct"]))
+    l2 = sorted([it for it in live if it["level"] == "二级"],
+                key=lambda x: (x.get("dos_in") if x.get("dos_in") is not None else 9e9,
+                               -(x.get("q30") or 0)))
+    l1 = sorted([it for it in live if it["level"] == "一级"],
+                key=lambda x: (-(x.get("gap") if x.get("gap") is not None else -9e9),
+                               -(x.get("q30") or 0)))
+
+    # 三级里有调拨在途的行 —— 判定说「无补给」，但货其实已经发了，只是亚马逊还没入网。
+    # 这是辅助列最有用的地方：把「真没货」和「货在路上、账还没到」分开（2026-11-12 加）。
+    _l3h = [it for it in l3 if (it.get("inbound_ship") or 0) > 0]
+    _l3h_q = sum(it["inbound_ship"] for it in _l3h)
+    _l3_sub = "前台已无货可卖、也没有任何补给在路上，最紧急"
+    if _l3h:
+        _l3_sub += (f"\n>\n> ⚠️ 但这 {len(_l3h)} 个（共 {int(round(_l3h_q))} 件）"
+                    f"「在途(调拨)」有数 —— 判定看不到，实际上货已发、亚马逊还没入网。"
+                    f"这批复核完货件列就应从三级转二级，别重复下单。")
+
+    block(f"二、三级断货（可售 0 / 在途 0）— {len(l3)} 个", _l3_sub, l3,
+          kind="三", sheet="三级")
+    block(f"三、二级断货（可售 0 / 在途 >0）— {len(l2)} 个",
+          "已断货，补给在路上；按「含在途可撑天数」升序，最上面是撑最不住的", l2,
+          kind="二", sheet="二级")
+    block(f"四、一级（有货但撑不到下次到货）— {len(l1)} 个",
+          "可售天数(含在途) + 7 天后勤周期 < 计划备货天数；按缺口天数降序，最上面差最多", l1,
+          kind="一", sheet="一级")
+
+    # ---- 五、采购建议梯队 ----
+    A(f"## 五、采购建议（{len(adv)} 个 SKU / {buy_tot} 件）\n")
+    if adv:
+        A("| 梯队 | SKU 数 | 件数 | 占比 |")
+        A("|---|---:|---:|---:|")
+        for t in _TIER_NAMES:
+            sub = [it for it in adv if it.get("tier") == t]
+            q = sum(it["buy"] for it in sub)
+            pct = f"{q / buy_tot * 100:.1f}%" if buy_tot else "—"
+            A(f"| {t} | {len(sub)} | {q} | {pct} |")
+        A(f"| **合计** | **{len(adv)}** | **{buy_tot}** | 100% |")
+        A("")
+        A("| 优先级 | 梯队 | 站点 | 账号 | SKU | 品名(简) | 可售 | 在途 | 在途(调拨) | "
+          "建议数量 | 含在途可撑天数 | 计划备货 | 停购原因 |")
+        A("|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---|")
+        for it in adv[:30]:
+            A(f"| {_mc(it.get('prio'))} | {_mc(it.get('tier'))} | {_mc(it['site'])} | "
+              f"{_mc(it['acct'])} | {_mc(it['sku'])} | {_mn(it.get('name'))} | "
+              f"{_mc(it.get('avail'))} | {_mc(it.get('inbound'))} | "
+              f"{_mi(it.get('inbound_ship'))} | {it['buy']} | "
+              f"{_md1(it.get('dos_in'))} | {_mc(it.get('plan'))} | "
+              f"{_mc(it.get('buy_blk'))} |")
+        if len(adv) > 30:
+            A(f"\n…另有 {len(adv) - 30} 行，见 xlsx「采购建议」sheet（可按「数量梯队」筛）\n")
+        A("")
+    else:
+        A("（无需要补货的 SKU）\n")
+
+    # ---- 六、待核对 ----
+    A(f"## 六、两账待核对（置信度 C）— {len(c_rows)} 行\n")
+    A("> 一票货同一时刻只会记在一边。以下行的两套账同时有数，"
+      "先核是不是同一票被两边各记了一次（疑似双计），核完在货件列行5 打「到货」。\n")
+    if c_rows:
+        A(f"> 当日构成：疑似双计 **{len(c_dbl)}** 行（两边数字完全相同）｜"
+          f"库存领先 **{len(c_rows) - len(c_dbl)}** 行（亚马逊认得比我方多）\n")
+        pick = sorted(c_rows, key=lambda x: (-min(x.get("inbound") or 0,
+                                                  x.get("inbound_ship") or 0),
+                                             x["site"], x["acct"]))
+        A("| 站点 | 账号 | SKU | 品名(简) | 缺货等级 | 在途(G) | 在途(调拨)(H) | 差额(G−H) | 置信度 | 建议数量 |")
+        A("|---|---|---|---|---|---:|---:|---:|---|---:|")
+        for it in pick[:30]:
+            A(f"| {_mc(it['site'])} | {_mc(it['acct'])} | {_mc(it['sku'])} | "
+              f"{_mn(it.get('name'))} | {_mc(it.get('level'))} | {_mc(it.get('inbound'))} | "
+              f"{_mi(it.get('inbound_ship'))} | {_mi(it.get('ship_gap'))} | "
+              f"{_mc(it.get('conf'))} | {_mc(it.get('buy') or '—')} |")
+        if len(c_rows) > 30:
+            A(f"\n…另有 {len(c_rows) - 30} 行，在 xlsx「全部缺货」按「置信度」筛 C 即可\n")
+        A("")
+    else:
+        A("（无）\n")
+
+    # ---- 七、口径 ----
+    A("## 七、口径说明\n")
+    A("- 三级 = 可售 0、在途 0（最紧急）｜二级 = 可售 0、在途 > 0｜"
+      "一级 = 可售 > 0 且 `可售天数(含在途) + 7 < 计划备货天数`")
+    A("- `可售天数(含在途)` = (可售 + 预留 + 在途G) ÷ 本月日均，**与日销表「在售在途可售天数」"
+      "(AG 列) 同口径**；`现货天数` = (可售 + 预留) ÷ 本月日均（日销表 AF 列），"
+      "两列并排看：现货撑不住但在途够 → 不用补")
+    A("- `可售` = 亚马逊 `afn-fulfillable-quantity`｜"
+      "`在途` = 亚马逊 `inbound-working + shipped + receiving`（G）")
+    A("- ⚠️ `在途(调拨)`（H）= 我方货件列里行5 还没打「到货」的票之和，由脚本按列重算"
+      "（H 是活公式，存盘后无缓存读不到；规则与公式逐字一致）")
+    A("- ⚠️ **H 不参与可售天数**：945 行 G、H 同时有数，其中 720 行 G≈H，"
+      "两者同源（我方发出、亚马逊已认或快认），相加就是双计。"
+      "H 只用来摆事实、并在「两账待核对」里查漏记")
+    A("- `差额(G−H)` = 在途 − 在途(调拨)：正数=亚马逊认得比我方多（可能漏记货件）；"
+      "负数=货已发、亚马逊还没入网（正常滞后）；0=两边同数（疑似双计，需人核）")
+    A("- ⚠️ **建议数量 `buy = 目标库存 − 可售 − 在途(G)`，只减 G，H 一个字没减**。"
+      "所以有 H 的行建议量偏大，偏大的上限就是该行 H 的件数 —— 这是刻意保留的："
+      "H 目前还没接入判级（2026-11-11 用户拍板「保留原本判定、只做辅助」）")
+    tip = _hist_tip(meta, snap_day)
+    if tip:
+        A(f"- {tip.strip('（）')}")
+    A("- 有效销量 = 订单状态非 Cancelled；日期按站点本地月归属")
+    if meta.get("moq"):
+        A(f"- 建议数量已按最小批量 **{meta['moq']}** 件向上取整")
+    if unsold:
+        A(f"- **未起量 {len(unsold)} 个**：三级且今年从未有过销量，单列在「未起量」sheet，"
+          f"不计入缺货数（三级列只统计有销量的）")
+    if meta.get("missing"):
+        A("")
+        A("### 缺报告\n")
+        for m in meta["missing"]:
+            A(f"- ⚠️ {m}")
+    if meta.get("warn"):
+        _merge = [w for w in meta["warn"] if w.startswith("[归并]")]
+        _anom = [w for w in meta["warn"] if not w.startswith("[归并]")]
+        if _anom:
+            A("")
+            A("### 数据异常（销量已跳过）\n")
+            for m in _anom:
+                A(f"- ⚠️ {m}")
+        if _merge:
+            A("")
+            A("### 别名归并（amzn.gr.* → 基础 SKU，正常动作）\n")
+            for m in _merge:
+                A(f"- {m}")
+    _pmm = meta.get("pm_miss") or {}
+    if _pmm:
+        A("")
+        A(f"### 商品资料未收录 {len(_pmm)} 个 SKU\n")
+        A("这些行的「类型/商品状态/销量评级」三列留空，且不参与「停售不补」「评级 E/XE 不采购」两条压制：\n")
+        A("- " + "、".join(list(_pmm)[:20]) + ("…" if len(_pmm) > 20 else ""))
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(L) + "\n")
+    return path
 
 
 def main(argv=None):
@@ -907,8 +1515,13 @@ def main(argv=None):
     ap.add_argument("--legacy-dos", action="store_true",
                     help="一级判定回退到「可售÷近30天日均」（2026-10-29 前口径）；"
                          "列里的两个日均和可售天数仍按日销表公式显示")
+    ap.add_argument("--stock-dos", action="store_true",
+                    help="可售天数只看现货 (可售+预留)÷本月日均（日销表 AF 口径，"
+                         "2026-11-26 前的老口径）；默认含在途G，与日销表 AG 同口径")
     ap.add_argument("--moq", type=int, default=0,
                     help="最小补货批量（件/箱），0=不取整；与断货明细 --moq 同义")
+    ap.add_argument("--no-snapshot", action="store_true",
+                    help="不落「可售快照」CSV（缺货台账回推断货区间靠它，日常不要关）")
     a = ap.parse_args(argv)
 
     snap_dir = a.snap
@@ -923,9 +1536,27 @@ def main(argv=None):
     items, meta = collect(snap_dir, day, lead=a.lead,
                           classify_unsold=not (a.keep_unsold or a.no_history),
                           with_history=not a.no_history,
-                          legacy_dos=a.legacy_dos, moq=a.moq)
+                          legacy_dos=a.legacy_dos, moq=a.moq,
+                          stock_dos=a.stock_dos)
+    # 可售快照先落盘（2026-11-13）：万一后面 xlsx 被占用写不出去，
+    # 历史观测点也不能丢 —— 缺货台账靠它回推断货区间。
+    if not a.no_snapshot:
+        try:
+            sp = write_snapshot(meta, day)
+            if sp:
+                print(f"已输出: {sp}（{len(meta['_snapshot'])} 行可售快照）")
+        except Exception as e:                              # noqa: BLE001
+            print(f"[!] 可售快照写入失败 {e!r}（不影响缺货表）", flush=True)
+    meta.pop("_snapshot", None)
     out_dir = a.out or os.path.join(ANALYSIS_DIR, "亚马逊", "每日缺货", day)
     out = write(items, meta, out_dir, day)
+    # Markdown 摘要（2026-11-12）：与 xlsx 同源同目录，断货明细那边一直有 `断货报告_*.md`，
+    # 缺货表补齐同款。写失败不影响 xlsx —— 报表本体已经落盘了。
+    try:
+        md = write_md(items, meta, out_dir, day)
+    except Exception as e:                                  # noqa: BLE001
+        md = None
+        print(f"[!] 缺货报告 md 生成失败 {e!r}（xlsx 已正常输出）", flush=True)
 
     live = [it for it in items if not it.get("unsold")]
     unsold = [it for it in items if it.get("unsold")]
@@ -964,6 +1595,8 @@ def main(argv=None):
         print(f"[!] 商品资料未收录 {len(_pmm)} 个 SKU（三列留空、不参与停售/评级压制）："
               + "、".join(list(_pmm)[:8]) + ("…" if len(_pmm) > 8 else ""))
     print(f"已输出: {out}")
+    if md:
+        print(f"已输出: {md}")
     return 0
 
 

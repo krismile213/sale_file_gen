@@ -37,6 +37,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(_HERE, "..", "core")))
 import config as C            # noqa: E402
 import runner as R            # noqa: E402
+import product_master as PM   # noqa: E402  商品资料主数据（型号列，2026-12-02）
 from openpyxl import load_workbook, Workbook   # noqa: E402
 from openpyxl.styles import Font, PatternFill, Alignment   # noqa: E402
 from openpyxl.utils import get_column_letter   # noqa: E402
@@ -656,7 +657,12 @@ def build(snap_dir, snap_day, age_files, lead_days, cover_days, moq=0,
         missing_rep.append("罗马尼亚: EMAG罗马尼亚库存报告{d}.xlsx".format(**fmt))
 
     # ---- 分级 ----
+    # 型号列（2026-12-02 用户要求）：品名保留库存报告原样，另加「型号」列取商品资料
+    # 「型号」（与日销表 B 列同源）。查不到留空。PM.attrs 自带国家后缀回退。
+    _pm = PM.load()
     for r in rows:
+        _pa = PM.attrs(r["sku"], _pm) or {}
+        r["model"] = (_pa.get("model") or "").strip() if _pa.get("model") else None
         d30 = r["q30"] / 30.0
         r["daily"] = d30
         if r["avail"] <= 0:
@@ -790,11 +796,11 @@ FILL = {"严重断货": PatternFill("solid", fgColor="FFC7CE"),
         "一般断货": PatternFill("solid", fgColor="FFEB9C"),
         "预备断货": PatternFill("solid", fgColor="DDEBF7")}
 
-COLS = ["地区", "账号", "SKU", "品名", "可售", "在途", "近7天", "近30天", "日均",
+COLS = ["地区", "账号", "SKU", "品名", "型号", "可售", "在途", "近7天", "近30天", "日均",
         "可售天数"] + AGE_TIER_LABEL + ["呆滞>90天", "优先级", "状态", "原因", "采购方案"]
-KEYS = ["site", "acct", "sku", "name", "avail", "inbound", "q7", "q30", "daily",
+KEYS = ["site", "acct", "sku", "name", "model", "avail", "inbound", "q7", "q30", "daily",
         "dos"] + [f"tier_{i}" for i in range(7)] + ["aged90", "prio", "state", "why", "plan"]
-WIDTH = [9, 10, 10, 42, 7, 7, 7, 8, 7, 9] + [7] * 7 + [9, 7, 10, 58, 34]
+WIDTH = [9, 10, 10, 42, 22, 7, 7, 7, 8, 7, 9] + [7] * 7 + [9, 7, 10, 58, 34]
 
 
 def _val(r, k):

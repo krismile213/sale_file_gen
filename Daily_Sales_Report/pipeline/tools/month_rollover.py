@@ -353,6 +353,26 @@ def sales_sheet(wb_cfg, wb):
 
 # ---------------- 阶段1：9月归档 ----------------
 
+def _safe_replace(tmp, tgt):
+    """安全换入：目标存在时先挪到同目录 .bak 再换（沙箱 os.replace 覆盖已存在文件会被拦）。
+
+    2026-12-01 实跑 202611→202612 归档时 NameError（此函数此前漏定义），
+    崩溃只留下 dst+.new.xlsx，源工作簿未改、混合态备份已落地，重跑幂等。
+    """
+    if os.path.exists(tgt):
+        bak = tgt + ".bak"
+        if os.path.exists(bak):
+            os.remove(bak)
+        os.replace(tgt, bak)
+        try:
+            os.replace(tmp, tgt)
+        except Exception:
+            os.replace(bak, tgt)
+            raise
+    else:
+        os.replace(tmp, tgt)
+
+
 def build_archive(dry, fix_status=True):
     os.makedirs(ARCHIVE_DIR, exist_ok=True)
     print(f"\n########## 阶段1：{FROM_PERIOD} 归档 → {ARCHIVE_DIR}")

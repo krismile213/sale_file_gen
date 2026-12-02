@@ -45,6 +45,7 @@
 |---|---|---|---|
 | **XHD4** | **日本** | 千葉県流山市 DPL 流山 IV 1F/2F（南棟） | 🆕 2026-11-06 用户确认。此前白名单没有 `XHD` 前缀 → 被回落成欧洲表，FBA15GL271G1（2345 件）错簿。 |
 | **ISK3** | **印度** | Maharashtra, Thane, Bhiwandi, Village Pise（Royal Warehousing） | 🆕 2026-11-06 用户确认。**不是伊斯坦布尔**（此前误判）。FBA15MTLJSTM（688 件）错落欧洲表。 |
+| **XYY4** | **加拿大** | 位置待查（用户 2026-11-17 确认加拿大站） | 🆕 2026-11-17 用户确认。前缀表未收录 `XYY`，已在 `int_target_of` 加精确码强判；此前兜底成美国 sheet（FBA19XGNLSFG，223 件），同 EMA5 事故模式。**同票 HGR6 仓（两票）= 美国站**（用户建列在美国 sheet，兜底一致，暂未录前缀表）。 |
 | EMA5 | 英国 | 东米德兰兹（East Midlands） | 2026-11-06 事故：不在 `UK_WAREHOUSES` → interflow 票 FBA15MRX4YLH 被兜底成美国。已加 `EMA` 前缀 + 新建 `Interflowd英国库存销售表.xlsx`。 |
 | YXU1 | 加拿大 | 安大略省伦敦市 | 2026-10-30 事故：缺 `YXU` 前缀 → FBA19VFTFF83（545 件）被兜底成美国。 |
 | RUH8 | 沙特 | 利雅得 | 2026-10-24 独立成 `Interflowd沙特库存销售表.xlsx`。 |

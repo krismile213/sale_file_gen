@@ -20,7 +20,11 @@
 账号维度：亚马逊 / interflow 是两套卖家账号，SKU 会撞号（如沙特 G596 两边都有），
 输出按（账号, 站点）分组，不混行。账号从文件名前缀识别。
 
-输出：`亚马逊EMAG库龄情况总表.xlsx`（**总表，逐期累积**，不是每期一个新文件）
+输出（2026-12-02 起按月份区分，两份都写）：
+  1. `亚马逊EMAG库龄情况总表.xlsx`        —— 累积总表，逐期追加，历史汇总不断
+  2. `亚马逊EMAG库龄情况总表_<YYYYMM>.xlsx` —— 当期独立副本，按数据归属期分月存放，
+     每期一个文件、互不覆盖（如 `亚马逊EMAG库龄情况总表_202611.xlsx`）
+  两份内容相同，均含 4 个 sheet：
   sheet「本期明细」  站点 / SKU / 品名 / 七档件数 / 合计 / 180天以上 / 180+占比
   sheet「站点汇总」  每站点一行：SKU 数 / 总件数 / 各档 / 180+ 占比 / 呆滞等级
   sheet「历史汇总」  每期每站点一行，追加写入（跨期看库龄是否在恶化）
@@ -697,6 +701,11 @@ def write(items, out_dir, period, sources=None, extra_notes=None):
         ws4.cell(row=note_row + i, column=1, value=txt).font = Font(color="C00000", size=10)
 
     wb.save(out)
+
+    # 2026-12-02：按数据归属期另存一份独立文件，按月份区分、互不覆盖。
+    monthly_out = os.path.join(out_dir, f"亚马逊EMAG库龄情况总表_{period}.xlsx")
+    wb.save(monthly_out)
+    print(f"[按月份副本] {monthly_out}")
     return out, detail, site_rows
 
 
@@ -717,6 +726,7 @@ def main(argv=None):
     items = []
     sources = []
     file_items = []          # 2026-11-02 新增：逐文件留存解析结果，供「取数清单」按实际入表行数重算
+    file_paths = []          # 2026-11-26 修法B：与 file_items 平行的完整路径（file_items 存的是 basename）
     for p in files:
         fn = os.path.basename(p)
         ext = os.path.splitext(p)[1].lower()
@@ -742,9 +752,46 @@ def main(argv=None):
         print(f"[{fmt}] {fn} → {len(got)} 行")
         items += got
         file_items.append((fn, fmt, got))
+        file_paths.append(p)
     if not items:
         print("库龄报告解析出 0 行，请检查表头。")
         return 1
+
+    # ── 修法 B（2026-11-26）：文件级去重，防同一快照被下载两遍而翻倍 ──────────
+    # 背景：latest_snapshot_only 按（账号,站点,快照日）去重；但同一份报告可能被下载两次
+    #       放进不同日期目录（如 202610/库龄/20261102 与 20261103），文件名带下载日、
+    #       文件内部 snapshot-date 却是同一天 → 键完全相同 → 它判不出重复、两份都入表。
+    #       实测 202610：50 份文件里有 17 份是这种副本，件数 316262 = 2×158131。
+    # 做法：按（账号,站点,快照日）分组，每个键只认 mtime 最新那份文件的 items，
+    #       其余打印「与更新的文件是同一快照，未入表」。逐 item 过滤（非整文件丢弃），
+    #       以免误杀同时持有其他独占键的文件。放在 latest_snapshot_only 之前，两者互补。
+    _item_file = {}                      # id(item) -> (mtime, 文件显示名)
+    for i, (_fn, _fmt, got) in enumerate(file_items):
+        mt = os.path.getmtime(file_paths[i])   # 必须用完整路径，file_items[0] 只是 basename
+        disp = _fn
+        for it in got:
+            _item_file[id(it)] = (mt, disp)
+    _best_mt = {}                        # (账号,站点,快照日) -> 该键最新文件的 mtime
+    for it in items:
+        k = (it[0], it[1], it[4])
+        mt = _item_file[id(it)][0]
+        if k not in _best_mt or mt > _best_mt[k]:
+            _best_mt[k] = mt
+    _kept_items = []
+    _drop_by_file = {}                   # 被跳过的文件名 -> 命中的键，用于汇总打印
+    for it in items:
+        k = (it[0], it[1], it[4])
+        mt, disp = _item_file[id(it)]
+        if mt < _best_mt[k]:
+            _drop_by_file.setdefault(disp, k)
+            continue
+        _kept_items.append(it)
+    for disp, k in sorted(_drop_by_file.items()):
+        print(f"[重复快照] {disp}：账号 {k[0]} 站点 {k[1]} 快照日 {k[2]} "
+              f"与更新的文件是同一快照，未入表")
+    if _drop_by_file:
+        print(f"[重复快照] 共跳过 {len(_drop_by_file)} 份重复文件（{len(items) - len(_kept_items)} 行未入表）")
+    items = _kept_items
 
     _all_files = list(file_items)
     items, snap_notes = latest_snapshot_only(items)
