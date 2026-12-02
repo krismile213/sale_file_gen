@@ -131,6 +131,18 @@ SITES = [
               "interflow沙特阿拉伯管理库存报告*.csv"], kind="inv",
          chans={"Amazon.sa"},
          orders=["interflow沙特阿拉伯站点{m}订单报告.txt"]),
+    # interflow 英国仓（2026-12-02 新增）：Interflowd英国库存销售表 已于 11-06 落地，
+    # 但缺货/断货分析**从没纳入** —— 报告里 19 个 SKU 在英国仓有货
+    # （G599 4 / G600 51 / G601 25 / G611 127 / G615 81 …，约 400 件可售 + 184 件在途），
+    # 缺货表却一行都没有，等于英国仓永远不进补货决策。这 19 个 SKU 在快照里
+    # 已有 9 个站点行，唯独缺「英国/interflow」这一组。
+    # 订单与英国主账号共用 Amazon.co.uk 渠道（interflow 英国报告还混 ae/sa，chans 收窄即切掉）。
+    # 实测匹配率 8/8 = 1.00（不会被 nosales 闸打成销量不可用）。
+    dict(site="英国", acct="interflow",
+         rep=["interflow英国管理库存报告{d}.csv",
+              "interflow英国管理库存报告*.csv"], kind="inv",
+         chans={"Amazon.co.uk"},
+         orders=["interflow英国站点{m}订单报告.txt"]),
 ]
 
 AGE_TIERS = ["inv-age-0-to-30-days", "inv-age-31-to-60-days", "inv-age-61-to-90-days",
