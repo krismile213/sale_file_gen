@@ -576,8 +576,13 @@ def month_sales(daily_ws, ym, region=None, channel=None, max_row=None):
             continue
         if str(chan)[:7] != "Amazon.":
             continue
-        if channel is not None and str(chan) != channel:
-            continue
+        if channel is not None:
+            # 2026-12-02：channel 允许传列表。比利时站在亚马逊报告里的 sales-channel
+            # 实际写的是 "Amazon.com.be"（不是 "Amazon.be"），精确比对永远不命中
+            # → 站点表补行对象为 0，比利时新 SKU 当月的销量写不进站点表（静默丢数）。
+            allow = channel if isinstance(channel, (list, tuple, set)) else [channel]
+            if str(chan) not in [str(x) for x in allow]:
+                continue
         if region is not None:
             reg = "英国" if str(chan) == "Amazon.co.uk" else "欧洲"
             if reg != region:

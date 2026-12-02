@@ -257,7 +257,9 @@ SITE_SHEET_CHANNELS = {
     "荷兰": "Amazon.nl",
     "瑞典": "Amazon.se",
     "波兰": "Amazon.pl",
-    "比利时": "Amazon.be",
+    # ⚠ 比利时：订单报告里 sales-channel 是 "Amazon.com.be"，配成 "Amazon.be"
+    #   在 month_sales 的精确比对下永不命中 → 站点表补行对象恒为 0（2026-12-02 修）。
+    "比利时": ["Amazon.com.be", "Amazon.be"],
     "爱尔兰": "Amazon.ie",
 }
 
@@ -503,7 +505,12 @@ WORKBOOKS = [
         ],
         records=[],
         sales=dict(sheet="每日销售数据阿联酋", report="interflow阿拉伯联合酋长国站点{m}订单报告.txt", sep="\t",
-                   expect_channel=["Amazon.ae"]),
+                   expect_channel=["Amazon.ae"],
+                   # 2026-12-02：与沙特/英国同源——interflow 账号的订单报告不管从哪个站点导，
+                   # 出来的都是**同一份全账号报告**（md5 相同，含 Amazon.ae/sa/co.uk 三段）。
+                   # 之前没开这个开关，靠"ae 行占比够高"侥幸过体检；12-02 这份 ae 只 9/27、
+                   # co.uk 涨到 15 行 → 外来占比 67% ≥ 50% → 整份拒收、阿联酋当日销售不进簿。
+                   allow_mixed_channel=True),
     ),
     # Interflowd沙特（2026-10-24 新建，方案 A）
     # 起因：interflow 账号有阿联酋、沙特两个物理仓，沙特仓 RUH8 的 116 件可售一直没有任何簿接收
