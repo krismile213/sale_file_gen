@@ -125,6 +125,24 @@ def read_report(path, kind, sep=",", colmap=None):
                 print(f"    [!] 报告类型不符: {os.path.basename(str(path))} 无 afn-* 列"
                       f"（疑似库龄报告），按缺报告处理。表头前几列={hdr_rep[:6]}")
                 return {}, []
+        # 闸②（2026-12-02 新增）：位置映射的前提是「映射到 sku 的那一列真的是 SKU」。
+        # 2026-12-01 亚马逊澳大利亚误导出新版「库存报告」（71 列、首列 快照日期、
+        # 无 afn-* 列）：位置映射把「快照日期」当成 sku → 397 行全部塌成 1 个 key
+        # "2026-12-01"，随后「报告里没有的 SKU 一律清空」把整张在途库存静默清空，
+        # 只剩 1 行垃圾，且锚点照滚、不报错。这里按缺报告处理（返回空 → 调用方跳过，
+        # 库存保持上一份、锚点不虚报），宁可报缺也不要写坏。
+        if colmap:
+            _names = getattr(C, colmap)
+            _i_sku = _names.index("sku") if "sku" in _names else 0
+            _vals = [(row[_i_sku].strip() if len(row) > _i_sku else "")
+                     for row in rows[1:4]]
+            _vals = [v for v in _vals if v]
+            if _vals and all(re.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}", v) or "快照" in v
+                             for v in _vals):
+                print(f"    [!] 报告格式不符: {os.path.basename(str(path))} 第{_i_sku + 1}列"
+                      f"是日期不是 SKU（疑似新版『库存报告』，不是『管理库存报告』），"
+                      f"按缺报告处理以免清空库存。样例={_vals[:2]}")
+                return {}, []
         body = rows[1:]
         for row in body:
             d = {}
