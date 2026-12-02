@@ -32,6 +32,9 @@
         先回推断货区间写回 12 本簿的「缺货起止表」（开始/结束两列），**再**出缺货表。
         为什么先做：实时速度 = 当月累计 ÷ (已过天数 − 当月缺货天数)，分母到锚点−1，
         台账也延到锚点−1 —— 顺序反了就会每天少扣一天（详见 pipeline/tools/oos_ledger.py）。
+      `断货分析/亚马逊/缺货台账/断货月度台账_<YYYYMMDD>.xlsx`（2026-12-02 新增）
+        按月统计断货次数 / 断货天数 / 持续天数区间（1-3/4-7/8-14/15-30/31+ 五档）。
+        纯只读聚合、不写工作簿；紧跟在台账之后（共用同一套区间）。见 tools/oos_monthly.py。
       `断货分析/亚马逊/每日缺货/<YYYYMMDD>/亚马逊美客多EMAG缺货情况表.xlsx`（2026-10-22 新增）
         三级标记：一级 可售天数(含在途G)+7<计划备货天数 / 二级 库存0有在途 / 三级 库存0无在途
         （2026-11-26 起可售天数含在途G，与日销表「在售在途可售天数」AG 同口径；
@@ -218,6 +221,47 @@ def _oos_ledger(runner_args):
                 "覆盖不足" in t or "已剔除" in t or t.startswith("没有可回推")):
             print("  " + t, flush=True)
     print("[缺货台账] 完成", flush=True)
+
+
+def _oos_monthly(runner_args):
+    """断货月度台账 —— 按月统计「断货次数 / 断货天数 / 持续天数区间」（2026-12-02 接入）。
+
+    纯只读聚合：复用 oos_ledger.build_intervals() 的区间结果重新按月汇总，
+    **不写任何工作簿**，只产出 `断货分析/亚马逊/缺货台账/断货月度台账_<日>.xlsx`。
+
+    必须排在 _oos_ledger 之后：月度统计沿用「仍断的结束日 = 锚点−1」这一口径，
+    和写回工作簿的断货起止表保持同一套区间。
+
+    两套口径（表里有「说明」sheet）：事件口径按开始月（次数/持续天数/分档）、
+    日历口径按天（月内断货天数，跨月段拆开）。失败只提示，不影响跑批。
+    """
+    tools = os.path.join(_HERE, "tools")
+    for p in (_CORE, tools):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    try:
+        import oos_monthly
+    except Exception as e:
+        print(f"[月度台账] !! 导入失败 {e!r}（跳过）", flush=True)
+        return
+    day = _resolve_day(runner_args)
+    args = ["--day", day] if day else []
+    print("\n[月度台账] 按月汇总断货次数 / 断货天数 / 持续天数区间", flush=True)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            oos_monthly.main(args)
+    except Exception as e:
+        print(f"[月度台账] !! 执行失败 {e!r}（不影响跑批）", flush=True)
+        return
+    for s in (buf.getvalue() or "").splitlines():
+        t = s.strip()
+        if not t:
+            continue
+        if "段断货" in t or t.startswith(("[月度台账] 数据源", "[月度台账] 月份",
+                                          "[月度台账] 完成", "[月度台账] 窗口内")):
+            print("  " + t, flush=True)
+    print("[月度台账] 完成", flush=True)
 
 
 def _shortage(runner_args):
@@ -531,6 +575,7 @@ def main():
             # 这样缺货表读到的「当月缺货天数」和分母窗口严丝合缝（详见 _oos_ledger 注释）。
             if not no_oos and not dry_run:
                 _oos_ledger(runner_args)                           # 缺货台账（2026-11-13）
+                _oos_monthly(runner_args)                          # 断货月度台账（2026-12-02）
             if not no_shortage and not dry_run:
                 _shortage(runner_args)                             # 缺货情况表（随日销周期）
             if not no_stockout and not dry_run:
