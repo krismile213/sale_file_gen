@@ -390,7 +390,14 @@ def resolve_target(folder, wh):
         return BOOK_EU, target_scope(wh)[1], fmt
     # book 为 None：interflow，按仓库落到三本 Int 簿
     b2, s2 = int_target_of(wh)
-    return b2, s2, fmt
+    # ⚠️ interflow 发货日期格式按「落哪本簿」再分一次（2026-12-02 实测）：
+    #    北美簿（美国/加拿大）导出是 MM/DD；英国/阿联酋/澳大利亚簿是当地 DD/MM。
+    #    原来一律 MDY，导致 Interflowd英国 FBA15N0815G8 的 "FBA STA (01/12/2026…)"
+    #    被读成 1 月 12 日，列标签写成「1/12空运」并排到最旧位（应为 12/1）。
+    #    两段都 >12 时可自证（如 25/11），只有都 ≤12 才暴露，故必须按簿定。
+    if b2 == BOOK_INT_NA:
+        return b2, s2, "MDY"
+    return b2, s2, "DMY"
 
 
 def transport_for(book, sheet, sid):

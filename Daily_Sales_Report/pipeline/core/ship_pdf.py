@@ -87,10 +87,24 @@ def parse_emag(path):
 
 
 def read_pdf_shipment(path):
-    """按文件特征分派：文件名含 Inbound- → 美客多；含 reception_document → eMAG。"""
+    """按文件特征分派 PDF 货件：美客多 Inbound 准备单 / eMAG 送货单。
+
+    2026-12-02 起 eMAG 新版导出把文件名从 `reception_document_xxx.pdf` 改成
+    `314818-368960-WH2-DC2FBE.pdf`（纯单号），按文件名判断会漏掉整票
+    （实测该票 68 SKU / 230 件，read_pdf_shipment 返回 None 就没落列）。
+    故文件名不认识时**回落到内容特征**：送货单抬头 `Aviz de insotire a marfii`
+    + `Numar/Number` + `PN:` 三条同时成立才认 eMAG，避免误吃别的 PDF。
+    """
     b = os.path.basename(path).lower()
     if b.startswith("inbound-"):
         return parse_ml(path)
     if "reception_document" in b:
+        return parse_emag(path)
+    # 文件名不可辨 → 看内容（eMAG 新版「纯单号.pdf」）
+    try:
+        txt = "\n".join(_pages_text(path))
+    except Exception:
+        return None
+    if "Aviz de insotire" in txt and "Numar/Number" in txt and "PN:" in txt:
         return parse_emag(path)
     return None
