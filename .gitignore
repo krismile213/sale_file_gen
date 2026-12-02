@@ -41,6 +41,10 @@ __pycache__/
 ~$*
 *.tmp
 _tmp_*
+# 脚本自动备份（tool.py.bak_name_1202_0954 / .bak_model_ / .mtdbak 等），只留本地不入库
+*.bak*
+*.mtdbak
+*.oos_bak
 .DS_Store
 Thumbs.db
 
