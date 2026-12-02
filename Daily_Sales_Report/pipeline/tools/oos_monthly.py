@@ -24,6 +24,8 @@
   · 数据起始日之前的月份统计不出来（显示 0 不代表真没断过货）。
   · 沿用 oos_ledger 的 min_sold=1：近 30 天零销量的 SKU 不计（断不断货对
     速度没有影响，也会把「停售/清仓」的僵尸 SKU 算成断货）。
+  · 「上架前」剔除（drop_prelaunch=True，2026-12-02 用户要求）：货还没到、还没开卖的
+    空窗不算断货，从「首次可销售」之后才开始算；明细见「上架前剔除」页。
 
 输出
   断货分析/亚马逊/缺货台账/断货月度台账_<YYYYMMDD>.xlsx
@@ -31,6 +33,7 @@
     · 全站按月        只按月合计 + 天数分档
     · 按月×天数区间   月份 × 分档 的段数矩阵
     · 区间明细        每段一行（可直接筛选导出）
+    · 上架前剔除      被判定为「上架前空窗」而剔除的段（逐段可核对）
     · 说明            口径、数据源、可信度
 
 用法
@@ -92,7 +95,7 @@ def months_back(anchor, n):
 # ------------------------------------------------------------------ 取数
 def load(anchor, months):
     lo = months_back(anchor, months)
-    ivals, stat = L.build_intervals(anchor, lo=lo)
+    ivals, stat = L.build_intervals(anchor, lo=lo, drop_prelaunch=True)
     days = stat.get("days") or []
     first_day = L._parse_day(days[0]) if days else lo      # 数据首日（缺货表 10-21）
     rows = []
@@ -265,6 +268,21 @@ def write_xlsx(path, day, anchor, lo, rows, stat, months, first_day):
                    r["month"], "是" if r["truncated"] else "", r["src"]])
     ws.auto_filter.ref = ws.dimensions
 
+    # ---------- 4.5 上架前剔除 ----------
+    pre = stat.get("prelaunch") or []
+    ws = wb.create_sheet("上架前剔除")
+    heads = ["站点", "账号", "SKU", "空窗开始", "空窗结束", "天数", "剔除原因"]
+    _head(ws, heads, (14, 11, 12, 12, 12, 8, 46))
+    for site, acct, sku, s0, e0 in sorted(pre, key=lambda x: (x[0], x[1], x[3], x[2])):
+        e1 = e0 if e0 is not None else anchor - dt.timedelta(days=1)
+        ws.append([L.SITE_ALIAS.get(site, site), acct, sku,
+                   s0.strftime("%Y-%m-%d"), e1.strftime("%Y-%m-%d"),
+                   (e1 - s0).days + 1,
+                   "首次可售之前：空窗当天近30天销量=0，结束于第一次观察到有货"])
+    ws.auto_filter.ref = ws.dimensions
+    ws.cell(ws.max_row + 2, 1, "注：这些段是「货还没到 / 第一次补货之前」的空窗，按口径不算断货，"
+                               "已从全部次数、天数、分档中剔除。").font = Font(italic=True, color="808080")
+
     # ---------- 5 说明 ----------
     ws = wb.create_sheet("说明")
     ws.column_dimensions["A"].width = 22
@@ -277,6 +295,11 @@ def write_xlsx(path, day, anchor, lo, rows, stat, months, first_day):
         ("当月为部分月", f"当月（{anchor.strftime('%Y-%m')}）只统计到锚点前一日 {A_end}，所以次数/天数都是**截至目前**的累计，不是整月；和上个完整月直接比会显得小，属正常。"),
         ("天数区间", "按每段持续天数分 5 档：1-3 / 4-7 / 8-14 / 15-30 / 31 天以上。短断货多为补货不及时，长断货多为断货未补或停售。"),
         ("起点截断", f"数据首日 {first_day} 当天开始的段，是「此前就在断、首次被记录」，不是当月新发生 → 单独计「起点截断段数」，不进新增次数/平均天数/天数分档。它们的持续天数是**下限**（真实起点更早）。"),
+        ("上架前剔除", f"共剔除 {len(pre)} 段：某 SKU 的**首段**若①结束于「第一次观察到可售>0」之前（即第一次补货到货时才收口），"
+                     "②段内最后一次仍缺货的报表里「今年累计销量」= 0，③空窗开始当天「近30天销量」= 0，"
+                     "则说明这期间只是货没到、还没开卖，不算断货 —— 断货从「首次可销售」之后才开始算。"
+                     "三个条件缺一不可（只用近30天会误杀「断货前卖过、30 天窗口刚好滑出」的真断货）。"
+                     "明细见「上架前剔除」页。"),
         ("数据源·快照", f"{len(stat.get('snap_days', []))} 天：{', '.join(stat.get('snap_days', [])) or '无'}"),
         ("数据源·缺货表", f"{len(stat.get('hist_days', []))} 天：{', '.join(stat.get('hist_days', [])) or '无'}"),
         ("可信度提示", "两个数据源都是稀疏的（有跳天），无数据的日子沿用上一状态推断 → 断货天数为推断值，误差约 ±1~2 天。数据起始日（缺货表 2026-10-21 / 快照 2026-11-13）之前的月份统计不到。"),
@@ -320,7 +343,8 @@ def main(argv=None):
         print("[月度台账] 窗口内没有断货区间（不出表）")
         return 0
     trunc = sum(1 for r in rows if r["truncated"])
-    print(f"[月度台账] {len(rows)} 段断货（起点截断 {trunc} 段），涉及 "
+    print(f"[月度台账] {len(rows)} 段断货（起点截断 {trunc} 段，上架前剔除 "
+          f"{len(stat.get('prelaunch') or [])} 段），涉及 "
           f"{len({(r['site'], r['acct'], r['sku']) for r in rows})} 个 SKU / "
           f"{len({(r['site'], r['acct']) for r in rows})} 个站点账号")
 

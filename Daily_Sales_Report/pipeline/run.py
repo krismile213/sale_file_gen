@@ -70,6 +70,20 @@
     每步先备份整合表（.bak_YYYYMMDD_HHMMSS）；失败只提示、不影响跑批与归档。
     --no-product-master   关闭这一步
 
+核心指标程序化静态化（2026-12-02 新增，**默认开启，随 --no-oos 一起关**）：
+    runner 原来用 Excel 活公式算「实时速度 / 上月日均 / 当月销量 / 月度封存」，但
+      · openpyxl 存盘清空公式缓存 → 读到的显示值不可信；
+      · 实时速度「近7天」引用行号串行（日本整列错位一行）；
+      · 月汇总只写第一组「N月」列，用户看第二组 → 显示 0。
+    现改为：跑批写完公式后，再用 core_metrics 从日销明细原始列 + 11月归档簿重算，
+    把「实时速度 / 上月日均 / 当月销量 / 两组月度封存列」写成**静态值**覆盖。
+    口径：月初(已过<8天) 实时速度 = 近7天销量÷(已过+7−近7天窗口整段断货天数)；
+          月中 = 当月销量÷(已过−断货天数)，分母≤2回退上月日均；上月日均 = 归档上月销量÷日历天数。
+    每本簿写前留 `.bak_core` 备份；校验脚本：
+      python pipeline/tools/core_metrics.py --verify --day YYYYMMDD
+    报告出在 `断货分析/核心数据校验/核心数据校验_<日>.xlsx`（程序值 vs 表内值，差异标红）。
+    与断货台账同开关：--no-oos 会同时关掉这一步。
+
 体检相关：
     --check-only          只做跑前体检，不跑
     --no-check            跳过体检直接跑
@@ -262,6 +276,44 @@ def _oos_monthly(runner_args):
                                           "[月度台账] 完成", "[月度台账] 窗口内")):
             print("  " + t, flush=True)
     print("[月度台账] 完成", flush=True)
+
+
+def _core_metrics(runner_args):
+    """核心指标程序化静态化 —— 实时速度/上月日均/当月销量/月度封存（2026-12-02 接入）。
+
+    为什么不靠 Excel 公式：
+      · openpyxl 存盘清空公式缓存 → data_only 读到 None/旧值，显示不可信；
+      · 实时速度「近7天」引用行号串行（日本整列错位一行：G476 行显示 G544 的值）；
+      · 月汇总只写第一组「N月」列，用户看第二组 → 显示 0（G491 上月均1.3/11月0）。
+    做法：从日销明细原始列 + 11月归档簿重算核心量，写**静态值**覆盖。
+    必须在 apply_month_summary(runner) 之后跑 —— 否则 runner 写的公式会把静态值顶掉。
+    必须排在 _oos_ledger 之后 —— 断货减数用它的区间结果。
+    失败只提示、不改退出码、不阻断归档。
+    """
+    tools = os.path.join(_HERE, "tools")
+    for p in (_CORE, tools):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    try:
+        import core_metrics
+    except Exception as e:
+        print(f"[核心指标] !! 导入失败 {e!r}（跳过）", flush=True)
+        return
+    day = _resolve_day(runner_args)
+    args = ["--apply", "--day", day] if day else ["--apply"]
+    print("\n[核心指标] 程序化重算实时速度/上月日均/月度封存 → 写静态值", flush=True)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            core_metrics.main(args)
+    except Exception as e:
+        print(f"[核心指标] !! 执行失败 {e!r}（不影响跑批）", flush=True)
+        return
+    for s in (buf.getvalue() or "").splitlines():
+        t = s.strip()
+        if t.startswith(("[core_metrics]", "  [写入]")):
+            print("  " + t, flush=True)
+    print("[核心指标] 完成", flush=True)
 
 
 def _shortage(runner_args):
@@ -575,6 +627,7 @@ def main():
             # 这样缺货表读到的「当月缺货天数」和分母窗口严丝合缝（详见 _oos_ledger 注释）。
             if not no_oos and not dry_run:
                 _oos_ledger(runner_args)                           # 缺货台账（2026-11-13）
+                _core_metrics(runner_args)                         # 核心指标静态化（2026-12-02，须在runner写公式之后）
                 _oos_monthly(runner_args)                          # 断货月度台账（2026-12-02）
             if not no_shortage and not dry_run:
                 _shortage(runner_args)                             # 缺货情况表（随日销周期）

@@ -311,8 +311,45 @@ def load_snapshots():
     return per_day, sorted(per_day)
 
 
+# 缺货表列位**会漂移**，只能按表头名找（写死下标 = 静默读错列，2026-12-02 实测踩坑）：
+#   · 20261021 布局 : row[5]=可售库存 row[8]=近30天  → 写死 row[8] 把「近30天销量」当可售，
+#                     于是近30天零销量的 SKU 全被误判成断货（"10 月起点截断 365 段"的真相）
+#   · 20261202 布局 : row[8]=销量评级(文本) row[9]=可售库存 row[17]=近30天
+#                     → 写死 row[8] 全部解析失败变 None，等于丢掉整段历史状态
+HIST_COLS = {"site": 1, "acct": 2, "sku": 3, "avail": 8, "q30": 12}
+HIST_ALIAS = {
+    "site": ("站点",),
+    "acct": ("账号",),
+    "sku": ("SKU",),
+    "avail": ("可售库存", "可售"),
+    "q30": ("近30天", "近30天销量"),
+    "ytd": ("今年累计",),
+}
+
+
+def _hist_cols(ws):
+    """按第 2 行表头定位列 → {site,acct,sku,avail,q30: idx}；认不出的键保留旧默认值并告警。"""
+    out = dict(HIST_COLS)
+    try:
+        hdr = [str(v).strip() if v is not None else ""
+               for v in next(ws.iter_rows(min_row=2, max_row=2, values_only=True))]
+    except StopIteration:
+        return out
+    miss = []
+    for key, names in HIST_ALIAS.items():
+        hit = next((i for i, h in enumerate(hdr) if h in names), None)
+        if hit is None:
+            miss.append(key)
+        else:
+            out[key] = hit
+    if {"avail", "q30"} & set(miss):
+        print(f"  [!] 缺货表表头认不出 {miss}，回退旧列位 "
+              f"(avail={out['avail']}, q30={out['q30']})：{hdr[:20]}")
+    return out
+
+
 def load_hist_reports():
-    """→ ({day: {(site,acct,sku): avail|None}}, {day: {(site,acct): 行数}}, [days])
+    """→ ({day: {(site,acct,sku): avail|None}}, {day: {k: 近30天}}, {day: {(site,acct): 行数}}, [days], {day: {k: 今年累计}})
 
     ⚠️ 三条必须区分开的语义（血泪）：
       ① avail = 0     → 明确断货
@@ -323,9 +360,9 @@ def load_hist_reports():
       另外，「表里没有这个 SKU」只在**当天该站点覆盖正常**时才等于「不缺货」，
       所以同时回传每站点每天的行数，供调用方做覆盖度闸门。
     """
-    per_day, counts, q30_day = {}, {}, {}
+    per_day, counts, q30_day, ytd_day = {}, {}, {}, {}
     if not os.path.isdir(SHORT_DIR):
-        return per_day, q30_day, counts, []
+        return per_day, q30_day, counts, [], ytd_day
     for day in sorted(os.listdir(SHORT_DIR)):
         if not re.fullmatch(r"\d{8}", day):
             continue
@@ -340,15 +377,18 @@ def load_hist_reports():
             print(f"  [!] 历史缺货表 {day} 读不了 {e!r}")
             continue
         sn = "全部缺货" if "全部缺货" in wb.sheetnames else wb.sheetnames[0]
-        m, cnt, qm = {}, Counter(), {}
-        for row in wb[sn].iter_rows(min_row=3, values_only=True):
-            if not row or len(row) < 13 or row[3] is None:
+        ws = wb[sn]
+        col = _hist_cols(ws)
+        need = max(col.values()) + 1
+        m, cnt, qm, ym = {}, Counter(), {}, {}
+        for row in ws.iter_rows(min_row=3, values_only=True):
+            if not row or len(row) < need or row[col["sku"]] is None:
                 continue
-            site, acct, sku = row[1], row[2], row[3]
+            site, acct, sku = row[col["site"]], row[col["acct"]], row[col["sku"]]
             if not site or not sku:
                 continue
             site, acct = str(site).strip(), str(acct).strip()
-            raw = row[8]
+            raw = row[col["avail"]]
             if raw in (None, ""):
                 avail = None                        # 未知，不能当 0
             else:
@@ -360,14 +400,20 @@ def load_hist_reports():
             m[k] = avail
             cnt[(site, acct)] += 1
             try:
-                qm[k] = int(float(row[12]))         # 近30天销量
+                qm[k] = int(float(row[col["q30"]]))  # 近30天销量
             except (TypeError, ValueError):
                 pass
+            if "ytd" in col:
+                try:
+                    ym[k] = int(float(row[col["ytd"]]))   # 今年累计销量
+                except (TypeError, ValueError):
+                    pass
         wb.close()
         per_day[day] = m
         q30_day[day] = qm
+        ytd_day[day] = ym
         counts[day] = cnt
-    return per_day, q30_day, counts, sorted(per_day)
+    return per_day, q30_day, counts, sorted(per_day), ytd_day
 
 
 def site_reliable(counts, days, frac=0.5):
@@ -392,7 +438,7 @@ def site_reliable(counts, days, frac=0.5):
     return out
 
 
-def build_intervals(anchor, min_sold=1, lo=None):
+def build_intervals(anchor, min_sold=1, lo=None, drop_prelaunch=False):
     """→ ({(site,acct,sku): [(start, end|None, src)]}, stat)
 
     每天状态取值优先级：
@@ -402,9 +448,18 @@ def build_intervals(anchor, min_sold=1, lo=None):
     断不断货对「速度」没有任何影响（分子恒 0），写进表只是白占行。
     lo：区间保留下限（与 lo 有交集的段才留）。默认「上月 1 日」——写回工作簿只要
     上月和当月两天数；做月度统计时传更早的 1 日即可（oos_monthly.py 用）。
+    drop_prelaunch：剔除「上架前」的那一段。
+      判据 = 该 SKU **首段**（且已结束）同时满足：
+        ① 结束日早于「第一次观察到可售>0」（或从未观察到） —— 即第一次补货到货才收口；
+        ② 段内**最后一次仍缺货**的那张缺货表里「今年累计销量」= 0 —— 此前一年没卖过，
+           说明这期间只是货没到、还没开卖，不是断货；
+        ③ 段起点当天「近30天销量」= 0。
+      两条销量条件缺一不可（只用近30天会误杀：10 月实测 51 个候选里 26 个今年累计>0，
+      是「断货前卖过、30 天窗口刚好滑出」的真断货）。查不到「今年累计」列时按**不剔除**处理。
+      返回的 stat["prelaunch"] 记录被剔除的段，供报表单列。
     """
     snap, sdays = load_snapshots()
-    hist, hq30, hcounts, hdays = load_hist_reports()
+    hist, hq30, hcounts, hdays, hytd = load_hist_reports()
     days = sorted(set(sdays) | set(hdays))
     stat = dict(snap_days=sdays, hist_days=hdays, days=days)
     if not days:
@@ -420,18 +475,28 @@ def build_intervals(anchor, min_sold=1, lo=None):
 
     seq = defaultdict(dict)          # key → {day: 0/1}
     sold = defaultdict(int)          # key → 窗口内最大「近30天销量」
+    seen_pos = {}                    # key → 最早「观察到可售>0」的日子（str）
+    q30_first = {}                   # key → 首次出现在缺货表那天的近30天销量
+    ytd_hist = defaultdict(list)     # key → [(day, 今年累计)]，按 day 升序
     for day in days:
         if day in snap:
             for k, avail in snap[day].items():
                 seq[k][day] = 0 if avail <= 0 else 1
+                if avail > 0:
+                    seen_pos.setdefault(k, day)
         else:
             m, cnt = hist.get(day, {}), hcounts.get(day, Counter())
             for k, avail in m.items():
                 if avail is not None:
                     seq[k][day] = 0 if avail <= 0 else 1
+                    if avail > 0:
+                        seen_pos.setdefault(k, day)
             for k, q in hq30.get(day, {}).items():
                 if q > sold[k]:
                     sold[k] = q
+                q30_first.setdefault(k, q)
+            for k, y in hytd.get(day, {}).items():
+                ytd_hist[k].append((day, y))
             # 未收录 = 不缺货；但只在当天该站点覆盖可信时成立
             for k in list(seq):
                 if day in seq[k]:
@@ -440,6 +505,7 @@ def build_intervals(anchor, min_sold=1, lo=None):
                     seq[k][day] = 1
 
     out, dropped = {}, 0
+    pre = []
     for k, s in seq.items():
         if sold.get(k, 0) < min_sold:
             dropped += 1
@@ -459,17 +525,45 @@ def build_intervals(anchor, min_sold=1, lo=None):
                 open_at = None
         if open_at is not None:
             ivals.append((open_at, None))
+        if drop_prelaunch and ivals:
+            a0, b0 = ivals[0]
+            pos = seen_pos.get(k)
+            # 只处理「已经结束」的首段：结束在第一次观察到有货之前 = 第一次补货到货时才收口
+            first_end_ok = b0 is not None and (pos is None or b0.strftime("%Y%m%d") < pos)
+            ytd0 = _ytd_before(ytd_hist.get(k), b0) if first_end_ok else None
+            if first_end_ok and ytd0 == 0 and q30_first.get(k) == 0:
+                pre.append((k[0], k[1], k[2], a0, b0))
+                ivals = ivals[1:]
         keep = [x for x in ivals if (x[1] or A) >= lo]
         if keep:
             out[k] = [(a, b, "快照" if (b or A).strftime("%Y%m%d") in snap else "缺货表")
                       for a, b in keep]
     stat["dropped_no_sales"] = dropped
+    stat["prelaunch"] = pre
     return out, stat
 
 
 def _parse_day(s):
     s = str(s)
     return dt.date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+
+
+def _ytd_before(hist, end):
+    """该 SKU 在 end（含）之前**最后一次**仍缺货时记录的「今年累计销量」。
+
+    必须取 end **之前**的值：段结束后的第一份报表已经包含「补货到货后卖掉的量」，
+    用它判断会把新品误判成「以前卖过」。10-21/23/27 的 15 列旧布局没有这一列 → None，
+    调用方按「不知道」处理（不剔除）。
+    """
+    if not hist:
+        return None
+    lim = end.strftime("%Y%m%d")
+    got = None
+    for day, y in hist:                      # hist 已按 day 升序
+        if day > lim:
+            break
+        got = y
+    return got
 
 
 def _cal_days(d1, d2):
